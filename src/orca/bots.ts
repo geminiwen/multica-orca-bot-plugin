@@ -24,11 +24,19 @@ export interface ChatState {
   queued: number
   /** 排队的消息被暂停了（人按过停止、上一轮失败、Orca 重启过），不会自己继续。 */
   queuePaused: boolean
+  /** Orca 重启打断了它，要等人点「恢复」才会接着跑。 */
+  needsResume: boolean
   background: boolean
   /** 最近一轮的结局。 */
   lastTurn: 'running' | 'success' | 'failure' | 'cancellation' | 'unknown' | 'none'
   /** 这次任务开始以后，bot 自己（不是它的子 agent）最近几条回答的全文，新的在前。正在跑的时候不取，是空的。 */
   replies: string[]
+}
+
+export interface Workers {
+  running: number
+  /** Orca 重启打断了它们，要等人点「恢复」。这时 Orca 可能已经把它们标成停止。 */
+  toResume: number
 }
 
 export interface OrcaBots {
@@ -44,7 +52,8 @@ export interface OrcaBots {
   wasSent(chatId: string, requestId: string): Promise<boolean>
   /** since：只取这段文字所在的那条消息之后的回答。 */
   chatState(chatId: string, since: string): Promise<ChatState>
-  runningWorkers(chatId: string): Promise<number>
+  /** 这个聊天派出去、还没有结束的 agent。 */
+  workers(chatId: string): Promise<Workers>
 }
 
 export const newRequestId = (): string => randomUUID()
@@ -79,6 +88,14 @@ export function createOrcaBots(call: OrcaCall): OrcaBots {
     if (turn.state === 'running') return 'running'
     if (turn.outcome === 'success' || turn.outcome === 'failure' || turn.outcome === 'cancellation') return turn.outcome
     return turn.state === 'interrupted' ? 'cancellation' : 'unknown'
+  }
+
+  /** Orca 重启后在等人点恢复的聊天和 agent。只是列出来，不会触发恢复。 */
+  async function toResume(): Promise<Set<unknown>> {
+    const method = 'agentSession.restartResumable'
+    const { sessions } = object(method, await call(method, {}))
+    if (!Array.isArray(sessions)) throw shape(method, '没有 sessions')
+    return new Set(sessions.map((s: Json) => s?.sessionId))
   }
 
   return {
@@ -165,23 +182,30 @@ export function createOrcaBots(call: OrcaCall): OrcaBots {
           replies.push(messageText(full ?? item))
         }
       }
+      const needsResume = !working && (await toResume()).has(chatId)
       const queued = Array.isArray(page.queuedMessages) ? page.queuedMessages.length : 0
       return {
         working,
         waitingFor: prompt ? prompt.body.kind : prompts.size > 0 ? 'question' : null,
         queued,
         queuePaused: Boolean(page.queuePause),
+        needsResume,
         background: (page.backgroundTasks?.tasks?.length ?? 0) > 0 || Boolean(page.backgroundTasks?.incomplete),
         lastTurn,
         replies
       }
     },
 
-    async runningWorkers(chatId) {
+    async workers(chatId) {
       const method = 'orchestration.sessionWorkers'
       const result = object(method, await call(method, { session: chatId }))
       if (!Array.isArray(result.workers)) throw shape(method, '没有 workers')
-      return result.workers.filter((w: Json) => w?.state === 'working' || w?.state === 'unverifiable').length
+      const open = result.workers.filter((w: Json) => w?.state === 'working' || w?.state === 'unverifiable' || w?.state === 'stopped')
+      if (open.length === 0) return { running: 0, toResume: 0 }
+      const waiting = await toResume()
+      // 聊天形式的 agent 按聊天编号列出，终端里的按派活编号列出。
+      const cut = (w: Json) => waiting.has(w.chatSessionId) || waiting.has(w.dispatchId)
+      return { running: open.filter((w: Json) => w.state !== 'stopped' && !cut(w)).length, toResume: open.filter(cut).length }
     }
   }
 }

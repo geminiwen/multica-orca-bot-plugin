@@ -1,7 +1,7 @@
 // 一个任务从领到手到交结果的全过程。
 import { randomUUID } from 'node:crypto'
 import { MulticaError, type ClaimedTask, type Multica } from '../multica/client.ts'
-import type { ChatState, OrcaBots } from '../orca/bots.ts'
+import type { ChatState, Workers, OrcaBots } from '../orca/bots.ts'
 import { OrcaError } from '../orca/socket.ts'
 import { askForResult, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT } from './brief.ts'
 import type { Outcome, RunRecord, WorkspaceStore } from './store.ts'
@@ -288,7 +288,7 @@ export class Run {
           const text = result.text.trim() || (result.ok ? '任务已经做完，bot 没有另写说明。' : 'bot 说做不下去，但没有写原因')
           return this.finish({ ok: result.ok, text: forIssue(text), reason: FAILED })
         }
-        step = describeStep(state, await orca.runningWorkers(record.chatId!))
+        step = describeStep(state, await orca.workers(record.chatId!))
         unreadableSince = null
       } catch (error) {
         state = null
@@ -387,11 +387,14 @@ export class Run {
 }
 
 /** 现在在做什么；null 表示真的停下了。 */
-export function describeStep(state: ChatState, workers: number): string | null {
+export function describeStep(state: ChatState, workers: Workers): string | null {
   if (state.waitingFor === 'approval') return '在等人到 Orca 里批准'
   if (state.waitingFor === 'question') return '在等人到 Orca 里回答问题'
   if (state.working) return '处理中'
-  if (workers > 0) return `在等 ${workers} 个 agent`
+  // 这时候不能去问它做完没有，更不能报失败，也不替人点恢复。
+  if (state.needsResume) return 'Orca 重启过，在等人到 Orca 里点恢复'
+  if (workers.toResume > 0) return `Orca 重启过，在等人到 Orca 里恢复 ${workers.toResume} 个 agent`
+  if (workers.running > 0) return `在等 ${workers.running} 个 agent`
   if (state.background) return '在等后台任务'
   if (state.queued > 0) return state.queuePaused ? '聊天被暂停了，在等人到 Orca 里继续' : '处理中'
   return null

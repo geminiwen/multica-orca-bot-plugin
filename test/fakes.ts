@@ -207,6 +207,10 @@ export interface FakeChat {
   working: boolean
   workers: number
   approval: boolean
+  /** Orca 重启后，在等人点恢复。 */
+  needsResume?: boolean
+  /** 派出去的 agent 被 Orca 重启打断，在等人点恢复。 */
+  cutWorkers?: boolean
   outcome: string
 }
 
@@ -345,8 +349,20 @@ export class FakeOrca {
         const chat = this.chats.get(params.sessionId)!
         return { item: message(params.itemId, 'assistant', chat.replies[Number(params.itemId.slice(1))].text) }
       }
-      case 'orchestration.sessionWorkers':
-        return { workers: Array.from({ length: this.chats.get(params.session)?.workers ?? 0 }, () => ({ state: 'working' })) }
+      case 'agentSession.restartResumable': {
+        const cut = [...this.chats.values()].filter((c) => c.cutWorkers).flatMap((c) => [`chat-of-${c.id}`, `dispatch-of-${c.id}`])
+        const chats = [...this.chats.values()].filter((c) => c.needsResume).map((c) => c.id)
+        return { sessions: [...chats, ...cut].map((sessionId) => ({ sessionId })), failed: [] }
+      }
+      case 'orchestration.sessionWorkers': {
+        const chat = this.chats.get(params.session)
+        const workers: Json[] = Array.from({ length: chat?.workers ?? 0 }, (_, i) => ({ state: 'working', dispatchId: `d${i}`, chatSessionId: null }))
+        // 和真的一样：被打断的 agent 会标成停止，一个是聊天形式，一个在终端里。
+        if (chat?.cutWorkers) {
+          workers.push({ state: 'stopped', dispatchId: 'x', chatSessionId: `chat-of-${chat.id}` }, { state: 'stopped', dispatchId: `dispatch-of-${chat.id}`, chatSessionId: null })
+        }
+        return { workers }
+      }
     }
     throw refuse('method_not_found')
   }
