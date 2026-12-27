@@ -8,8 +8,6 @@ export interface Timing {
   idle: number
   /** 一直读不到聊天，多久后放弃。 */
   chatLost: number
-  /** 单次任务最长时间。 */
-  maxRun: number
   /** 失败后重试的间隔，逐次翻倍，最多到 retryMax。 */
   retry: number
   retryMax: number
@@ -25,7 +23,6 @@ export const TIMING: Timing = {
   heartbeat: 15 * SECOND,
   idle: 20 * SECOND,
   chatLost: 600 * SECOND,
-  maxRun: 20 * HOUR,
   retry: 2 * SECOND,
   retryMax: 60 * SECOND,
   renewToken: 24 * HOUR

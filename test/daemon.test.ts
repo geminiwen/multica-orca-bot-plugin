@@ -165,14 +165,24 @@ test('问过以后 bot 补上标记，就算完成；标记后面又跟了别的
   assert.equal(env.multica.task(id).output, '登录修好了')
 })
 
-test('超时：让 bot 停下，并报失败', async () => {
+test('跑了好几天也不算超时；任务凭证过期后照样能交结果、改 issue 状态', async () => {
   env = await setup()
   env.multica.addIssue('i1', '修登录')
   const id = env.multica.assign('agent-dev', 'i1')
-  env.start({ maxRun: 80 })
+  const first = env.start()
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  await first.stop()
+  const [run] = await env.store.runs()
+  await env.store.saveRun({ ...run, startedAt: Date.now() - 72 * 3600_000 })
+  env.multica.task(id).tokenExpired = true
+  env.start()
+  await wait(150)
+  const chat = onlyChat('bot-dev')
+  assert.equal(chat.inbox.length, 1)
+  env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
   await ended(id)
-  assert.ok(env.multica.task(id).error!.includes('20 小时'))
-  assert.equal(onlyChat('bot-dev').inbox[1].now, true)
+  assert.equal(env.multica.task(id).output, '好了')
+  assert.equal(env.multica.issues.get('i1')!.statuses.at(-1), 'in_review')
 })
 
 test('后台重启：接着等原来的任务，不重复派，也不调用 recover-orphans', async () => {
@@ -373,7 +383,7 @@ test('这次没有回答就失败：不会把上一次的回答当成这次的',
   assert.equal(env.multica.task(second).error, 'bot 最近一次运行出错了。')
 })
 
-test('电脑睡过头，醒来时 bot 早就做完了：交结果，不算超时', async () => {
+test('电脑睡过头，醒来时 bot 早就做完了：照常交结果', async () => {
   env = await setup()
   env.multica.addIssue('i1', '修登录')
   const id = env.multica.assign('agent-dev', 'i1')
@@ -382,7 +392,7 @@ test('电脑睡过头，醒来时 bot 早就做完了：交结果，不算超时
   await first.stop()
   const chat = onlyChat('bot-dev')
   env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
-  env.start({ maxRun: 0 })
+  env.start()
   await ended(id)
   assert.equal(env.multica.task(id).output, '好了')
 })

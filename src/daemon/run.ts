@@ -11,6 +11,8 @@ export interface RunContext {
   orca: OrcaBots
   multica: Multica
   store: WorkspaceStore
+  /** Multica 里的工作区编号。 */
+  workspaceId: string
   timing: Timing
   signal: AbortSignal
   /** 「开聊天 + 发第一条」一次只做一个：Orca 会复用已打开的空聊天，同时开会拿到同一个。 */
@@ -155,7 +157,7 @@ export class Run {
     const token = await this.ctx.store.taskToken(this.record.taskId)
     if (!token) return
     try {
-      await this.retry(() => this.ctx.multica.setIssueStatus(token, this.record.issueId, status), 3)
+      await this.retry(() => this.ctx.multica.setIssueStatus(token, this.ctx.workspaceId, this.record.issueId, status), 3)
     } catch (error) {
       if (error instanceof Stopped) throw error
       this.ctx.log(`任务 ${this.record.taskId} 改 issue 状态失败：${describe(error)}`)
@@ -301,10 +303,6 @@ export class Run {
         }
       }
 
-      if (Date.now() - record.startedAt > timing.maxRun) {
-        await this.save({ ending: 'timeout' })
-        continue
-      }
       if (step) {
         idleSince = null
         await this.report(step)
@@ -327,7 +325,7 @@ export class Run {
     }
   }
 
-  /** 任务在 Multica 那边已经结束，或者超时：让 bot 停下。 */
+  /** 任务在 Multica 那边已经结束：让 bot 停下。 */
   private async stopBot(): Promise<void> {
     const { record } = this
     const ending = record.ending!
@@ -344,7 +342,6 @@ export class Run {
         await this.sleep(this.ctx.timing.retryMax)
       }
     }
-    if (ending === 'timeout') return this.finish({ ok: false, text: '超过 20 小时还没做完，已经让 bot 停下', reason: FAILED })
     if (ending === 'cancelled') await this.ctx.multica.ackCancelled(record.taskId).catch(() => {})
     await this.forget()
   }

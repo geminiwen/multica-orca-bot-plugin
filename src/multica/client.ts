@@ -85,7 +85,7 @@ export interface Multica {
   /** 下面三个用任务自带的凭证，在 Multica 里算 agent 做的。 */
   issue(taskToken: string, issueId: string): Promise<Issue>
   comments(taskToken: string, issueId: string, recent: number): Promise<Comment[]>
-  setIssueStatus(taskToken: string, issueId: string, status: string): Promise<void>
+  setIssueStatus(taskToken: string, workspaceId: string, issueId: string, status: string): Promise<void>
 }
 
 /** 凭证只发给 https，或者本机。不合格时抛错，合格时返回去掉末尾斜杠的地址。 */
@@ -270,8 +270,14 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
         .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     },
 
-    async setIssueStatus(taskToken, issueId, status) {
-      await request('issue status', 'PUT', issuePath(issueId), { status }, taskToken)
+    async setIssueStatus(taskToken, workspaceId, issueId, status) {
+      try {
+        await request('issue status', 'PUT', issuePath(issueId), { status }, taskToken)
+      } catch (error) {
+        if (!(error instanceof MulticaError && error.status === 401)) throw error
+        // 任务凭证 24 小时过期，跑得更久的任务改用工作区的凭证。suppress_run：只改状态，不再叫醒 agent。
+        await request('issue status', 'PUT', issuePath(issueId), { status, suppress_run: true }, options.token, workspaceId)
+      }
     }
   }
 }

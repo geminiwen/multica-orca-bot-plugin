@@ -73,8 +73,7 @@ export function askForResult(issueKey: string, nonce: string): string {
 
 export const STOP_TEXT = {
   cancelled: 'Multica 已取消这个任务，请停下，并停掉你为它派出去的 agent。',
-  lost: 'Multica 已经不再等这次任务的结果（可能是电脑离线太久），请停下，并停掉你为它派出去的 agent。如果 Multica 重试，会再发消息给你。',
-  timeout: '这个任务已经超过 20 小时，Multica 不再等结果了。请停下，并停掉你为它派出去的 agent。'
+  lost: 'Multica 已经不再等这次任务的结果（可能是电脑离线太久），请停下，并停掉你为它派出去的 agent。如果 Multica 重试，会再发消息给你。'
 } as const
 
 /** 标记必须单独占回答的最后一行；一句话里提到标记不算。 */

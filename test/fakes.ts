@@ -15,7 +15,7 @@ import { createOrcaCall } from '../src/orca/socket.ts'
 type Json = Record<string, any>
 
 export const FAST: Timing = {
-  poll: 5, claim: 5, heartbeat: 20, idle: 40, chatLost: 200, maxRun: 60_000, retry: 5, retryMax: 20, renewToken: 60_000
+  poll: 5, claim: 5, heartbeat: 20, idle: 40, chatLost: 200, retry: 5, retryMax: 20, renewToken: 60_000
 }
 
 export async function until(what: string, test: () => unknown, ms = 5000): Promise<void> {
@@ -31,6 +31,7 @@ export const wait = (ms: number): Promise<void> => new Promise((resolve) => setT
 // ── 假的 Multica ────────────────────────────────────────────
 
 interface FakeTask {
+  tokenExpired?: boolean
   workspaceId: string
   status: string
   claim: Json
@@ -126,7 +127,9 @@ export class FakeMultica {
     const issueMatch = path.match(/^\/api\/issues\/([^/]+)(\/comments)?$/)
     if (issueMatch) {
       const owner = [...this.tasks.values()].find((t) => t.token === auth)
-      if (!owner || owner.status !== 'running') return [401, {}]
+      // 任务凭证过期后，只有带上工作区编号的工作区凭证还能用。
+      const byWorkspace = (auth === this.token || this.scoped.has(auth ?? '')) && req.headers['x-workspace-id']
+      if (!byWorkspace && (!owner || owner.status !== 'running' || owner.tokenExpired)) return [401, {}]
       const issue = this.issues.get(issueMatch[1])!
       if (issueMatch[2]) return [200, issue.comments]
       if (req.method === 'PUT') issue.statuses.push(body.status)

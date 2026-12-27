@@ -81,7 +81,7 @@ export interface RunRecord {
   seq: number
   /** 面板和 Multica 上显示的进度。 */
   step: string
-  ending: null | 'cancelled' | 'lost' | 'timeout'
+  ending: null | 'cancelled' | 'lost'
 }
 
 /** 已经定下来、还没交上去的结果。 */
