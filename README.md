@@ -29,3 +29,7 @@ orca plugin test .       # 只用假的 Orca 和假的 Multica
 - `src/daemon/`：领任务（`daemon.ts`）、管多个工作区（`fleet.ts`）、跑一个任务（`run.ts`）、和 bot 的约定（`brief.ts`）、保存（`store.ts`）
 - `src/panel/`：侧栏面板（网页）
 - `scripts/try-real-bot.ts`：用真实的 Orca bot 和假的 Multica 试跑，会给 bot 发消息
+
+## 许可证
+
+[MIT](LICENSE)

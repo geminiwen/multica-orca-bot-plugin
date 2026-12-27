@@ -368,7 +368,7 @@ export function memory(): KeyValueList & { all: Map<string, unknown> } {
 }
 
 export const binding = (agentId: string, botId: string, extra: Partial<Binding> = {}): Binding => ({
-  workspaceId: 'workspace-1', agentId, agentName: agentId, botId, botName: botId, enabled: true, ...extra
+  agentId, agentName: agentId, botId, botName: botId, enabled: true, ...extra
 })
 
 export async function setup(bindings: Binding[] = [binding('agent-dev', 'bot-dev'), binding('agent-research', 'bot-research')]) {
@@ -377,14 +377,15 @@ export async function setup(bindings: Binding[] = [binding('agent-dev', 'bot-dev
   await Promise.all([multica.listen(), orca.listen()])
   const data = memory()
   const secrets = memory()
-  await data.set('bindings', bindings)
+  const store = new Store(data, secrets).workspace('test')
+  await store.saveBindings(bindings)
   const logs: string[] = []
   const daemons: Daemon[] = []
   const start = (timing: Partial<Timing> = {}) => {
     const daemon = new Daemon({
       orca: createOrcaBots(createOrcaCall(() => orca.dir)),
       multica: createMultica({ serverUrl: multica.url, token: multica.token }),
-      store: new Store(data, secrets),
+      store,
       workspaceId: 'workspace-1',
       version: '0.0.0',
       openingChat: createLock(),
@@ -400,7 +401,7 @@ export async function setup(bindings: Binding[] = [binding('agent-dev', 'bot-dev
     await Promise.all(daemons.map((d) => d.stop()))
     await Promise.all([multica.close(), orca.close()])
   }
-  return { multica, orca, data, secrets, logs, start, close }
+  return { multica, orca, data, secrets, store, logs, start, close }
 }
 
 /** 从发给 bot 的消息里取出标记，和真的 bot 一样照抄。 */

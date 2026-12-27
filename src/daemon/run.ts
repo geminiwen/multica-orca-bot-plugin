@@ -4,13 +4,13 @@ import { MulticaError, type ClaimedTask, type Multica } from '../multica/client.
 import type { ChatState, OrcaBots } from '../orca/bots.ts'
 import { OrcaError } from '../orca/socket.ts'
 import { askForResult, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT } from './brief.ts'
-import type { Outcome, RunRecord, Store } from './store.ts'
+import type { Outcome, RunRecord, WorkspaceStore } from './store.ts'
 import { pause, type Timing } from './timing.ts'
 
 export interface RunContext {
   orca: OrcaBots
   multica: Multica
-  store: Store
+  store: WorkspaceStore
   timing: Timing
   signal: AbortSignal
   /** 「开聊天 + 发第一条」一次只做一个：Orca 会复用已打开的空聊天，同时开会拿到同一个。 */
@@ -176,7 +176,7 @@ export class Run {
       throw new RunFailure('Orca bot 目前只处理 issue 的指派和评论，不支持这种任务')
     }
 
-    const binding = (await store.bindings()).find((b) => b.agentId === record.agentId && b.workspaceId === record.workspaceId)
+    const binding = (await store.bindings()).find((b) => b.agentId === record.agentId)
     if (!binding) throw new RunFailure('这个 agent 还没有对应的 Orca bot，请在 Orca 的插件面板里设置')
     if (!binding.enabled) throw new RunFailure('这个 agent 对应的 Orca bot 已经在插件面板里停用')
 

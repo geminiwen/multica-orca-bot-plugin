@@ -6,6 +6,7 @@
   "description": "Hand Multica issues to Orca bots: each Multica agent wakes its own bot, and the bot's answer goes back to the issue.",
   "icon": "assets/icon.png",
   "author": { "name": "geminiwen" },
+  "license": "MIT",
   "engines": { "orca": ">=1.4.324" },
   "execution": "trusted-worker",
   "pluginApi": 1,

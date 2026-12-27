@@ -1,4 +1,5 @@
-// 面板和后台之间的约定，两边都从这里取类型。凭证只会从面板到后台，不会反过来。
+// 面板和后台之间的约定，两边都从这里取类型。这里的工作区编号都是「站点加工作区」算出来的 key，不同站点不会相同。
+// 凭证只会从面板到后台，不会反过来。
 import type { DaemonState } from './daemon/daemon.ts'
 import type { NewBinding } from './daemon/fleet.ts'
 
@@ -60,8 +61,8 @@ declare module 'orca' {
     'workspace.disconnect': { input: { workspaceId: string }; output: Answer }
     'agents': { input: { workspaceId: string }; output: Answer<{ id: string; name: string }[]> }
     'binding.add': { input: NewBinding; output: Answer }
-    'binding.enable': { input: { agentId: string; enabled: boolean }; output: Answer }
-    'binding.remove': { input: { agentId: string }; output: Answer }
+    'binding.enable': { input: { workspaceId: string; agentId: string; enabled: boolean }; output: Answer }
+    'binding.remove': { input: { workspaceId: string; agentId: string }; output: Answer }
   }
   interface PluginPanelEvents {
     'changed': { runs: number }

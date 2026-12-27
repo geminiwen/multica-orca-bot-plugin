@@ -13,7 +13,7 @@ const onlyChat = (botId: string) => {
 }
 const received = (botId: string) => until(`${botId} 收到消息`, () => env.orca.chatsOf(botId).some((c) => c.inbox.length > 0))
 const ended = (id: string) => until('任务结束', () => ['completed', 'failed'].includes(env.multica.task(id).status))
-const forgotten = () => until('记录清掉', () => ![...env.data.all.keys(), ...env.secrets.all.keys()].some((k) => /^(run|task|result):/.test(k)))
+const forgotten = () => until('记录清掉', () => ![...env.data.all.keys(), ...env.secrets.all.keys()].some((k) => /:(run|task|result):/.test(k)))
 
 test('派任务：bot 收到内容，做完后回答交回 Multica，issue 改成待检查', async () => {
   env = await setup()
@@ -82,7 +82,7 @@ test('追问回到同一个聊天，换了对应关系也还是原来的 bot；�
   const first = env.multica.assign('agent-dev', 'i1')
   env.start()
   await ended(first)
-  await env.data.set('bindings', [binding('agent-dev', 'bot-research')])
+  await env.store.saveBindings([binding('agent-dev', 'bot-research')])
 
   const second = env.multica.assign('agent-dev', 'i1', { trigger_comment_id: 'c9', trigger_comment_content: '再加个测试', trigger_author_name: '小李' })
   await ended(second)
@@ -212,7 +212,7 @@ test('还没交给 bot 就重启：报成可以自动重试的失败', async () 
   env.multica.addIssue('i1', '修登录')
   const id = env.multica.assign('agent-dev', 'i1')
   env.multica.task(id).status = 'running'
-  await env.data.set(`run:${id}`, { taskId: id, workspaceId: 'workspace-1', runtimeId: 'runtime-1', agentId: 'agent-dev', issueId: 'i1', sent: false, chatId: null, ending: null, startedAt: Date.now() })
+  await env.data.set(`ws:test:run:${id}`, { taskId: id, runtimeId: 'runtime-1', agentId: 'agent-dev', issueId: 'i1', sent: false, chatId: null, ending: null, startedAt: Date.now() })
   env.start()
   await ended(id)
   assert.equal(env.multica.task(id).reason, 'runtime_recovery')

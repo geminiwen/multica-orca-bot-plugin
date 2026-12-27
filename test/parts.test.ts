@@ -53,11 +53,14 @@ test('没设置过连接：后台不联网，面板能看到 Orca 的情况', as
   const orca = new FakeOrca()
   await orca.listen()
   process.env.ORCA_USER_DATA_PATH = orca.dir
-  const host = mockHost({ storage: { bindings: [{ workspaceId: 'w1', agentId: 'a', agentName: '写代码', botId: 'gone', botName: '老 bot', enabled: true }] } })
+  const host = mockHost({ storage: {
+    workspaces: [{ key: 'k1', workspaceId: 'w1', name: '甲', slug: 'jia', serverUrl: 'https://multica.example.test', enabled: false }],
+    'ws:k1:bindings': [{ agentId: 'a', agentName: '写代码', botId: 'gone', botName: '老 bot', enabled: true }]
+  } })
   const mounted = await mountWorker(worker, { host })
   try {
     const view = await mounted.request('overview')
-    assert.deepEqual([view.workspaces, view.available, view.runs], [[], [], []])
+    assert.deepEqual([view.workspaces[0].daemon, view.available, view.runs], [{ state: 'off' }, [], []])
     assert.ok(view.orca.ok && view.orca.bots.length === 2)
     assert.equal(view.bindings[0].problem, 'bot 已经不存在')
     // 出错时面板拿到的是能看懂的原因。

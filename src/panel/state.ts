@@ -28,8 +28,8 @@ export interface PluginRequestMap {
     input: { workspaceId: string; agent: { id: string } | { name: string }; botId: string }
     output: Answer
   }
-  'binding.enable': { input: { agentId: string; enabled: boolean }; output: Answer }
-  'binding.remove': { input: { agentId: string }; output: Answer }
+  'binding.enable': { input: { workspaceId: string; agentId: string; enabled: boolean }; output: Answer }
+  'binding.remove': { input: { workspaceId: string; agentId: string }; output: Answer }
 }
 
 export interface PanelState {
@@ -177,8 +177,8 @@ export interface PanelController {
   disconnectWorkspace(workspaceId: string): Promise<void>
   pickWorkspace(workspaceId: string): Promise<void>
   addBinding(): Promise<void>
-  toggleBinding(agentId: string, enabled: boolean): Promise<void>
-  removeBinding(agentId: string): Promise<void>
+  toggleBinding(workspaceId: string, agentId: string, enabled: boolean): Promise<void>
+  removeBinding(workspaceId: string, agentId: string): Promise<void>
 }
 
 export function createPanelController(
@@ -403,11 +403,11 @@ export function createPanelController(
       state.addOpen = false
       emit('full')
     },
-    async toggleBinding(agentId, enabled) {
-      await act('正在保存', () => bridge.request('binding.enable', { agentId, enabled }))
+    async toggleBinding(workspaceId, agentId, enabled) {
+      await act('正在保存', () => bridge.request('binding.enable', { workspaceId, agentId, enabled }))
     },
-    async removeBinding(agentId) {
-      await act('正在删除', () => bridge.request('binding.remove', { agentId }))
+    async removeBinding(workspaceId, agentId) {
+      await act('正在删除', () => bridge.request('binding.remove', { workspaceId, agentId }))
     }
   }
 }

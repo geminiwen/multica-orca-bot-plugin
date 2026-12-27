@@ -713,7 +713,7 @@ function makeBindingRow(
   if (b.problem) classes.push(`row--${problemTone}`)
 
   const item = el(doc, 'li', classes.join(' '))
-  item.setAttribute('data-binding-id', b.agentId)
+  item.setAttribute('data-binding-id', `${b.workspaceId}:${b.agentId}`)
 
   const top = el(doc, 'div', 'row-top')
   const pair = el(doc, 'div', 'row-primary mapping-pair')
@@ -736,7 +736,7 @@ function makeBindingRow(
   toggle.setAttribute('aria-label', `启用 ${b.agentName}`)
   toggle.setAttribute('data-action', 'binding-toggle')
   toggle.appendChild(el(doc, 'span', 'switch-thumb'))
-  toggle.addEventListener('click', () => void controller.toggleBinding(b.agentId, !b.enabled))
+  toggle.addEventListener('click', () => void controller.toggleBinding(b.workspaceId, b.agentId, !b.enabled))
   actions.appendChild(toggle)
 
   actions.appendChild(
@@ -747,7 +747,7 @@ function makeBindingRow(
       className: 'icon-btn--danger',
       disabled: working,
       action: 'binding-remove',
-      onClick: () => void controller.removeBinding(b.agentId)
+      onClick: () => void controller.removeBinding(b.workspaceId, b.agentId)
     })
   )
   top.appendChild(actions)

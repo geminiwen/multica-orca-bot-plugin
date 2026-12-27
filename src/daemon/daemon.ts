@@ -2,7 +2,7 @@
 import { MulticaError, type ClaimedTask, type Multica } from '../multica/client.ts'
 import type { OrcaBots } from '../orca/bots.ts'
 import { Run, type RunContext } from './run.ts'
-import { newRun, type RunRecord, type Store } from './store.ts'
+import { newRun, type RunRecord, type WorkspaceStore } from './store.ts'
 import { pause, TIMING, type Timing } from './timing.ts'
 
 export type DaemonState =
@@ -31,7 +31,8 @@ export function createLock(): Lock {
 export interface DaemonOptions {
   orca: OrcaBots
   multica: Multica
-  store: Store
+  /** 只有这个工作区自己的数据。 */
+  store: WorkspaceStore
   workspaceId: string
   version: string
   /** 开聊天用的锁。几个工作区可能对应到同一个 bot，所以要共用一把。 */
@@ -97,7 +98,7 @@ export class Daemon {
     this.setState({ state: 'connecting' })
     // 先接上次留下的任务，不等登记成功：已取消的要尽快让 bot 停下。
     // 注意不调用 recover-orphans，它会把还在跑的任务都判为失败。
-    for (const record of await this.options.store.runs(this.options.workspaceId)) this.track(record, (run) => run.resume())
+    for (const record of await this.options.store.runs()) this.track(record, (run) => run.resume())
     await this.register()
     this.spawn(this.every(this.timing.heartbeat, () => this.heartbeat()))
     this.spawn(this.every(this.timing.renewToken, () => this.options.multica.renewToken()))
@@ -165,7 +166,6 @@ export class Daemon {
     if (this.runs.has(task.id)) return
     const record = newRun({
       taskId: task.id,
-      workspaceId: this.options.workspaceId,
       runtimeId: task.runtime_id,
       dispatchedAt: task.dispatched_at,
       agentId: task.agent_id,

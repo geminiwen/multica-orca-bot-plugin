@@ -413,7 +413,7 @@ test('添加对应关系：先选工作区，再选已有或新建 agent，最�
 })
 
 test('开关和删除对应关系会调用后台接口并刷新状态', async () => {
-  const toggled: Array<{ agentId: string; enabled: boolean }> = []
+  const toggled: Array<{ workspaceId: string; agentId: string; enabled: boolean }> = []
   const removed: string[] = []
   let view: Overview = {
     ...base,
@@ -448,7 +448,7 @@ test('开关和删除对应关系会调用后台接口并刷新状态', async ()
   toggle.dispatch('click')
   await panel.flush()
 
-  assert.deepEqual(toggled, [{ agentId: 'a1', enabled: false }])
+  assert.deepEqual(toggled, [{ workspaceId: 'w1', agentId: 'a1', enabled: false }])
   assert.equal(panel.root.find((n) => n.getAttribute('data-action') === 'binding-toggle')!.getAttribute('aria-checked'), 'false')
 
   panel.root.find((n) => n.getAttribute('data-action') === 'binding-remove')!.dispatch('click')

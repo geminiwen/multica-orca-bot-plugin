@@ -22,13 +22,14 @@ const HARMLESS = '这是插件的联调测试。不要读写任何已有文件�
 const multica = new FakeMultica()
 await multica.listen()
 const data = memory()
-await data.set('bindings', [binding('agent-test', found[0].id)])
+const store = new Store(data, memory()).workspace('test')
+await store.saveBindings([binding('agent-test', found[0].id)])
 const started = Date.now()
 const log = (line: string) => console.log(`${String(Math.round((Date.now() - started) / 1000)).padStart(4)}s ${line}`)
 const daemon = new Daemon({
   orca,
   multica: createMultica({ serverUrl: multica.url, token: multica.token }),
-  store: new Store(data, memory()),
+  store,
   workspaceId: 'workspace-1',
   openingChat: createLock(),
   version: '0',

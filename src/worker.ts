@@ -48,30 +48,30 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   fleet = current
 
   orca.panels.handle('overview', async (): Promise<Overview> => {
-    const [links, saved] = await Promise.all([store.workspaces(), store.bindings()])
+    const links = await store.workspaces()
+    const saved = (await Promise.all(links.map(async (w) => (await store.workspace(w.key).bindings()).map((b) => ({ ...b, workspace: w }))))).flat()
     const orcaView: Overview['orca'] = await bots.listBots().then(
       (list) => ({ ok: true as const, bots: list.bots.map(({ id, name, paused }) => ({ id, name, paused })) }),
       (error) => ({ ok: false as const, error: (error as Error).message })
     )
-    const nameOf = (id: string) => links.find((w) => w.workspaceId === id)?.name ?? ''
     return {
       orca: orcaView,
-      workspaces: links.map((w) => ({ id: w.workspaceId, name: w.name, slug: w.slug, serverUrl: w.serverUrl, enabled: w.enabled, daemon: current.state(w.workspaceId) })),
-      available: current.found().filter((w) => !links.some((link) => link.workspaceId === w.id)),
+      workspaces: links.map((w) => ({ id: w.key, name: w.name, slug: w.slug, serverUrl: w.serverUrl, enabled: w.enabled, daemon: current.state(w.key) })),
+      available: current.found().filter((w) => !links.some((link) => link.key === w.id)),
       bindings: saved.map((b) => {
         const bot = orcaView.ok ? orcaView.bots.find((x) => x.id === b.botId) : null
         return {
           agentId: b.agentId,
           agentName: b.agentName,
-          workspaceId: b.workspaceId,
-          workspaceName: nameOf(b.workspaceId),
+          workspaceId: b.workspace.key,
+          workspaceName: b.workspace.name,
           botName: bot?.name ?? b.botName,
           enabled: b.enabled,
           problem: bot === undefined ? 'bot 已经不存在' : bot?.paused ? 'bot 已暂停' : null
         }
       }),
-      runs: current.active().map((r) => ({
-        taskId: r.taskId, issueKey: r.issueKey, agentName: r.agentName, botName: r.botName, workspaceName: nameOf(r.workspaceId), step: r.step, startedAt: r.startedAt
+      runs: current.active().map(({ key, run: r }) => ({
+        taskId: r.taskId, issueKey: r.issueKey, agentName: r.agentName, botName: r.botName, workspaceName: links.find((w) => w.key === key)?.name ?? '', step: r.step, startedAt: r.startedAt
       }))
     }
   })
@@ -80,8 +80,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('workspace.disconnect', ({ workspaceId }) => done(current.disconnect(workspaceId)))
   orca.panels.handle('agents', ({ workspaceId }) => answer(current.agents(workspaceId).then((all) => all.map(({ id, name }) => ({ id, name })))))
   orca.panels.handle('binding.add', (input) => done(current.addBinding(input)))
-  orca.panels.handle('binding.enable', ({ agentId, enabled }) => done(current.setBindingEnabled(agentId, enabled)))
-  orca.panels.handle('binding.remove', ({ agentId }) => done(current.removeBinding(agentId)))
+  orca.panels.handle('binding.enable', ({ workspaceId, agentId, enabled }) => done(current.setBindingEnabled(workspaceId, agentId, enabled)))
+  orca.panels.handle('binding.remove', ({ workspaceId, agentId }) => done(current.removeBinding(workspaceId, agentId)))
 
   await current.start()
   changed()
