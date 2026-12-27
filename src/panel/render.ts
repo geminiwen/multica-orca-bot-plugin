@@ -11,6 +11,8 @@ import {
   isManualLoginReady,
   NEW_AGENT,
   onlineWorkspaces,
+  sites,
+  workspaceLabel,
   type PanelController,
   type PanelState
 } from './state.ts'
@@ -296,7 +298,7 @@ function makeTopbar(
   const toggle = makeButton(doc, {
     label: state.accountOpen ? '收起' : accountLabel,
     className: state.accountOpen ? 'btn btn--outline btn--xs' : 'btn btn--ghost btn--xs',
-    icon: state.accountOpen ? undefined : 'account',
+    icon: state.accountOpen ? undefined : 'plus',
     disabled: working,
     action: 'toggle-account',
     onClick: () => controller.toggleAccount()
@@ -400,7 +402,8 @@ function makeWorkspaceRow(
   doc: RenderDocument,
   w: WorkspaceView,
   controller: PanelController,
-  working: boolean
+  working: boolean,
+  grouped: boolean
 ): HTMLLIElement {
   const status = connectionStatus(w)
   const rowClass =
@@ -428,7 +431,7 @@ function makeWorkspaceRow(
   item.appendChild(top)
 
   const bottom = el(doc, 'div', 'row-bottom row-bottom--indent')
-  const hostText = formatHost(w.serverUrl) || w.slug
+  const hostText = grouped ? w.slug : formatHost(w.serverUrl) || w.slug
   const meta = el(doc, 'span', 'row-meta row-meta--mono', hostText)
   meta.title = w.serverUrl || w.slug
   bottom.appendChild(meta)
@@ -530,18 +533,13 @@ function makeWorkspacesSection(
   const list = el(doc, 'ul', 'list')
   list.setAttribute('aria-label', '工作区')
 
-  for (const w of view.workspaces) {
-    list.appendChild(makeWorkspaceRow(doc, w, controller, working))
-  }
-
-  if (view.available.length > 0 && view.workspaces.length > 0) {
-    const divider = el(doc, 'li', 'list-divider', '其他可连接')
-    divider.setAttribute('role', 'presentation')
-    list.appendChild(divider)
-  }
-
-  for (const w of view.available) {
-    list.appendChild(makeAvailableRow(doc, w, controller, working))
+  const groups = sites(view)
+  const divide = (text: string) => list.appendChild(el(doc, 'li', 'list-divider', text))
+  for (const site of groups) {
+    if (groups.length > 1) divide(formatHost(site.serverUrl))
+    for (const w of site.workspaces) list.appendChild(makeWorkspaceRow(doc, w, controller, working, groups.length > 1))
+    if (groups.length === 1 && site.workspaces.length > 0 && site.available.length > 0) divide('其他可连接')
+    for (const w of site.available) list.appendChild(makeAvailableRow(doc, w, controller, working))
   }
 
   card.appendChild(list)
@@ -605,7 +603,7 @@ function makeAddBindingForm(
   wsEmpty.value = ''
   wsSelect.appendChild(wsEmpty)
   for (const w of online) {
-    const opt = el(doc, 'option', '', w.name)
+    const opt = el(doc, 'option', '', workspaceLabel(view, w.id, w.name))
     opt.value = w.id
     wsSelect.appendChild(opt)
   }
@@ -706,7 +704,8 @@ function makeBindingRow(
   doc: RenderDocument,
   b: BindingView,
   controller: PanelController,
-  working: boolean
+  working: boolean,
+  place: string
 ): HTMLLIElement {
   const problemTone = bindingProblemTone(b.problem)
   const classes = ['row']
@@ -756,9 +755,9 @@ function makeBindingRow(
 
   const bottom = el(doc, 'div', 'row-bottom')
   const tags = el(doc, 'div', 'mapping-tags')
-  if (b.workspaceName) {
-    const ws = el(doc, 'span', 'ws-tag', b.workspaceName)
-    ws.title = b.workspaceName
+  if (place) {
+    const ws = el(doc, 'span', 'ws-tag', place)
+    ws.title = place
     tags.appendChild(ws)
   }
   if (b.problem) {
@@ -812,7 +811,7 @@ function makeBindingsSection(
     const list = el(doc, 'ul', 'list')
     list.setAttribute('aria-label', 'Agent 与 Bot')
     for (const b of view.bindings) {
-      list.appendChild(makeBindingRow(doc, b, controller, working))
+      list.appendChild(makeBindingRow(doc, b, controller, working, workspaceLabel(view, b.workspaceId, b.workspaceName)))
     }
     card.appendChild(list)
     section.appendChild(card)
@@ -906,7 +905,7 @@ export function renderPanel(
 
   // 3. 已登录但未连接任何工作区：聚焦连接工作区
   if (view.workspaces.length === 0) {
-    root.appendChild(makeTopbar(doc, controller, '切换账号'))
+    root.appendChild(makeTopbar(doc, controller, '添加站点'))
     if (alerts) root.appendChild(alerts)
     if (state.accountOpen) root.appendChild(makeAccountDrawer(doc, controller))
     root.appendChild(makeWorkspacesSection(doc, view, controller))
@@ -914,7 +913,7 @@ export function renderPanel(
   }
 
   // 4. 已连接工作区：完整工作台
-  root.appendChild(makeTopbar(doc, controller, '账号'))
+  root.appendChild(makeTopbar(doc, controller, '添加站点'))
   if (alerts) root.appendChild(alerts)
   if (state.accountOpen) root.appendChild(makeAccountDrawer(doc, controller))
   if (view.runs.length > 0) {

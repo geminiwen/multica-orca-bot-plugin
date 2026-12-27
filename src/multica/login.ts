@@ -1,5 +1,5 @@
-// 读本机 `multica login` 留下的登录信息。只在用户点了按钮时读，用来申请工作区凭证，不保存。
-import { readFile } from 'node:fs/promises'
+// 读本机 `multica login` 留下的登录信息。只在用户点了登录或连接时读，用来申请工作区凭证，不保存。
+import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,14 +8,20 @@ export interface Login {
   token: string
 }
 
-export async function readLocalLogin(path = join(homedir(), '.multica', 'config.json')): Promise<Login> {
-  let config: Record<string, unknown> | null = null
+async function readLogin(path: string): Promise<Login | null> {
   try {
-    config = JSON.parse(await readFile(path, 'utf8'))
-  } catch {}
-  const { server_url: serverUrl, token } = config ?? {}
-  if (typeof serverUrl !== 'string' || !serverUrl || typeof token !== 'string' || !token) {
-    throw new Error('这台电脑上没有找到 Multica 的登录信息。可以先运行 multica login，或者在下面手动填写')
+    const { server_url: serverUrl, token } = JSON.parse(await readFile(path, 'utf8'))
+    return typeof serverUrl === 'string' && serverUrl && typeof token === 'string' && token ? { serverUrl, token } : null
+  } catch {
+    return null
   }
-  return { serverUrl, token }
+}
+
+/** 默认登录，加上 `multica login --profile` 建的那些；每个可能是不同的站点。 */
+export async function readLocalLogins(root = join(homedir(), '.multica')): Promise<Login[]> {
+  const profiles = await readdir(join(root, 'profiles')).catch(() => [] as string[])
+  const paths = [root, ...profiles.sort().map((name) => join(root, 'profiles', name))]
+  const logins = (await Promise.all(paths.map((dir) => readLogin(join(dir, 'config.json'))))).filter((l) => l !== null)
+  if (logins.length === 0) throw new Error('这台电脑上没有找到 Multica 的登录信息。可以先运行 multica login，或者手动填写')
+  return logins
 }

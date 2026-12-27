@@ -21,9 +21,12 @@ export interface WorkspaceLink {
   enabled: boolean
 }
 
-export interface FoundWorkspaces {
+/** 登录以后看到的工作区，可能来自几个站点。 */
+export interface FoundWorkspace {
+  id: string
+  name: string
+  slug: string
   serverUrl: string
-  workspaces: { id: string; name: string; slug: string }[]
 }
 
 export interface Binding {
@@ -122,12 +125,13 @@ export class Store {
   }
 
   /** 用本机登录找到的工作区，只有名字和编号，没有凭证。插件重新加载后面板还能接着选。 */
-  async found(): Promise<FoundWorkspaces | null> {
-    return ((await this.data.get('found')) as FoundWorkspaces | null) ?? null
+  async found(): Promise<FoundWorkspace[]> {
+    const saved = await this.data.get('found')
+    return Array.isArray(saved) ? (saved as FoundWorkspace[]) : []
   }
 
-  saveFound(found: FoundWorkspaces | null): Promise<void> {
-    return found ? this.data.set('found', found) : this.data.delete('found')
+  saveFound(found: FoundWorkspace[]): Promise<void> {
+    return this.data.set('found', found)
   }
 
   async token(workspaceId: string): Promise<string | null> {

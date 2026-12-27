@@ -7,6 +7,7 @@ export default defineCheck({
   loggedIn: { requests: { overview: PANEL_SCENARIOS.loggedIn.overview! } },
   connected: { requests: { overview: PANEL_SCENARIOS.connectedEmpty.overview! } },
   busy: { requests: { overview: PANEL_SCENARIOS.normal.overview! } },
+  multiSite: { requests: { overview: PANEL_SCENARIOS.multiSite.overview! } },
   offline: { requests: { overview: PANEL_SCENARIOS.offline.overview! } },
   expired: { requests: { overview: PANEL_SCENARIOS.expired.overview! } },
   botIssues: { requests: { overview: PANEL_SCENARIOS.botIssues.overview! } },

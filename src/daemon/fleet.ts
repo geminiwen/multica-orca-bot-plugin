@@ -1,9 +1,9 @@
 // 管所有连接过的工作区：每个工作区一个 Daemon。用户在面板上做的设置也都落在这里。
-import { checkServerUrl, createMultica, MulticaError, type Agent, type Multica, type Workspace } from '../multica/client.ts'
+import { checkServerUrl, createMultica, MulticaError, type Agent, type Multica } from '../multica/client.ts'
 import type { Login } from '../multica/login.ts'
 import type { OrcaBots } from '../orca/bots.ts'
 import { createLock, Daemon, type DaemonState } from './daemon.ts'
-import type { Binding, FoundWorkspaces, RunRecord, Store, WorkspaceLink } from './store.ts'
+import type { Binding, FoundWorkspace, RunRecord, Store, WorkspaceLink } from './store.ts'
 import type { Timing } from './timing.ts'
 
 export interface FleetOptions {
@@ -11,7 +11,7 @@ export interface FleetOptions {
   store: Store
   version: string
   timing?: Timing
-  readLocalLogin(): Promise<Login>
+  readLocalLogins(): Promise<Login[]>
   log(message: string): void
   onChange(): void
 }
@@ -29,10 +29,12 @@ export class Fleet {
   private openingChat = createLock()
   /** 改设置一次只做一件，免得互相覆盖。 */
   private changing = createLock()
-  /** 上次用本机登录找到的工作区。 */
-  private remembered: FoundWorkspaces | null = null
-  /** 刚才登录得到的信息，只放在内存里。 */
-  private login: { serverUrl: string; token: string; local: boolean; workspaces: Workspace[] } | null = null
+  /** 用本机登录找到的工作区，会存下来。 */
+  private local: FoundWorkspace[] = []
+  /** 用手动填的凭证找到的工作区，只放在内存里，重新加载后要重新填。 */
+  private manual: FoundWorkspace[] = []
+  /** 工作区编号 → 能打开它的登录凭证。只放在内存里。 */
+  private logins = new Map<string, Login & { local: boolean }>()
 
   constructor(options: FleetOptions) {
     this.options = options
@@ -40,7 +42,7 @@ export class Fleet {
 
   /** 连上所有用户连接过并且没有断开的工作区。 */
   async start(): Promise<void> {
-    this.remembered = await this.options.store.found()
+    this.local = await this.options.store.found()
     for (const link of await this.options.store.workspaces()) {
       const token = link.enabled ? await this.options.store.token(link.workspaceId) : null
       if (token) this.run(link, token)
@@ -80,26 +82,46 @@ export class Fleet {
 
   // ── 工作区 ──────────────────────────────────────────────
 
-  /** 登录并列出能连的工作区。manual 为空时用本机 multica 的登录。 */
-  signIn(manual: Login | null): Promise<Workspace[]> {
-    return this.changing(() => this.logIn(manual))
+  /** 登录并找出能连的工作区，返回找到几个。manual 为空时用本机的登录，可能有好几个站点。 */
+  signIn(manual: Login | null): Promise<number> {
+    return this.changing(async () => {
+      if (!manual) return this.signInLocal()
+      const found = await this.look(manual, false)
+      const { serverUrl } = found.login
+      // 同一个站点再填一次就是换凭证；别的站点不受影响。
+      this.manual = [...this.manual.filter((w) => w.serverUrl !== serverUrl), ...found.workspaces]
+      return found.workspaces.length
+    })
   }
 
-  private async logIn(manual: Login | null): Promise<Workspace[]> {
-    const found = manual ?? (await this.options.readLocalLogin())
-    const serverUrl = checkServerUrl(found.serverUrl)
-    const token = found.token.trim()
-    if (!token) throw new Error('请填写访问凭证')
-    const workspaces = await createMultica({ serverUrl, token }).workspaces()
-    this.login = { serverUrl, token, local: manual === null, workspaces }
-    // 手动填的凭证不保存，重新加载后没法接着连，所以也不记它找到的工作区。
-    this.remembered = manual ? null : { serverUrl, workspaces }
-    await this.options.store.saveFound(this.remembered)
-    return workspaces
+  private async signInLocal(): Promise<number> {
+    const results = await Promise.allSettled((await this.options.readLocalLogins()).map((login) => this.look(login, true)))
+    const found = results.flatMap((r) => (r.status === 'fulfilled' ? r.value.workspaces : []))
+    const failed = results.find((r) => r.status === 'rejected')
+    if (!failed || found.length > 0) {
+      // 两个登录可能看到同一个工作区，只留一个。
+      this.local = [...new Map(found.map((w) => [w.id, w])).values()]
+      await this.options.store.saveFound(this.local)
+    }
+    // 能登录的已经记下来了，再说明哪个没登上。
+    if (failed) throw failed.reason
+    return this.local.length
   }
 
-  found(): Workspace[] {
-    return this.login?.workspaces ?? this.remembered?.workspaces ?? []
+  private async look(input: Login, local: boolean): Promise<{ login: Login; workspaces: FoundWorkspace[] }> {
+    const login = { serverUrl: checkServerUrl(input.serverUrl), token: input.token.trim() }
+    if (!login.token) throw new Error('请填写访问凭证')
+    try {
+      const workspaces = (await createMultica(login).workspaces()).map((w) => ({ ...w, serverUrl: login.serverUrl }))
+      for (const w of workspaces) this.logins.set(w.id, { ...login, local })
+      return { login, workspaces }
+    } catch (error) {
+      throw new Error(`登录 ${new URL(login.serverUrl).host} 没有成功：${(error as Error).message}`)
+    }
+  }
+
+  found(): FoundWorkspace[] {
+    return [...new Map([...this.local, ...this.manual].map((w) => [w.id, w])).values()]
   }
 
   connect(workspaceId: string): Promise<void> {
@@ -108,20 +130,23 @@ export class Fleet {
       const links = await store.workspaces()
       const old = links.find((w) => w.workspaceId === workspaceId)
       const saved = await store.token(workspaceId)
-      const usable = old && saved && this.state(workspaceId).state !== 'unauthorized'
-      // 上次是用本机登录的，插件重新加载过：再读一次本机登录，不用用户重新点登录。
-      if (!usable && !this.login && this.remembered?.workspaces.some((w) => w.id === workspaceId)) await this.logIn(null)
-      const fresh = this.login?.workspaces.find((w) => w.id === workspaceId)
       let link: WorkspaceLink
       let token: string
-      if (usable) {
+      if (old && saved && this.state(workspaceId).state !== 'unauthorized') {
         link = { ...old, enabled: true }
         token = saved
-      } else if (this.login && fresh) {
-        link = { workspaceId, name: fresh.name, slug: fresh.slug, serverUrl: this.login.serverUrl, enabled: true }
-        token = await this.workspaceToken(workspaceId)
       } else {
-        throw new Error('请先登录 Multica，再连接这个工作区')
+        // 插件重新加载过：再读一次本机登录，不用用户重新点登录。别的站点登不上不要紧，看下面有没有这个工作区的。
+        const remembered = this.local.some((w) => w.id === workspaceId)
+        if (!this.logins.has(workspaceId) && remembered) await this.signInLocal().catch(() => {})
+        const login = this.logins.get(workspaceId)
+        const fresh = this.found().find((w) => w.id === workspaceId)
+        if (!login || !fresh) {
+          const site = old ?? fresh
+          throw new Error(site ? `请先重新登录 ${new URL(site.serverUrl).host}` : '请先登录 Multica，再连接这个工作区')
+        }
+        link = { workspaceId, name: fresh.name, slug: fresh.slug, serverUrl: login.serverUrl, enabled: true }
+        token = await this.workspaceToken(workspaceId, login)
       }
       await this.halt(workspaceId)
       await store.saveToken(workspaceId, token)
@@ -131,8 +156,7 @@ export class Fleet {
     })
   }
 
-  private async workspaceToken(workspaceId: string): Promise<string> {
-    const { serverUrl, token, local } = this.login!
+  private async workspaceToken(workspaceId: string, { serverUrl, token, local }: Login & { local: boolean }): Promise<string> {
     try {
       return await createMultica({ serverUrl, token }).createToken(workspaceId, 'Orca Multica Bot')
     } catch (error) {

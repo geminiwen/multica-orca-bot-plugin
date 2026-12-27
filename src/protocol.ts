@@ -43,7 +43,7 @@ export interface Overview {
   /** 连接过的工作区。 */
   workspaces: WorkspaceView[]
   /** 登录以后看到、但还没连接过的工作区。 */
-  available: { id: string; name: string; slug: string }[]
+  available: { id: string; name: string; slug: string; serverUrl: string }[]
   bindings: BindingView[]
   runs: RunView[]
 }
@@ -54,7 +54,7 @@ export type Answer<T = null> = { ok: true; value: T } | { ok: false; error: stri
 declare module 'orca' {
   interface PluginRequests {
     'overview': { input: undefined; output: Overview }
-    /** null：用本机 multica 的登录。返回找到几个工作区。 */
+    /** null：用本机 multica 的登录，可能有好几个站点。返回找到几个工作区。 */
     'login': { input: { serverUrl: string; token: string } | null; output: Answer<number> }
     'workspace.connect': { input: { workspaceId: string }; output: Answer }
     'workspace.disconnect': { input: { workspaceId: string }; output: Answer }

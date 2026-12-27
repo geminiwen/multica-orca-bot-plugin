@@ -4,7 +4,7 @@ import manifest from '../orca-plugin.json' with { type: 'json' }
 import type { DaemonState } from './daemon/daemon.ts'
 import { Fleet } from './daemon/fleet.ts'
 import { Store } from './daemon/store.ts'
-import { readLocalLogin } from './multica/login.ts'
+import { readLocalLogins } from './multica/login.ts'
 import { createOrcaBots } from './orca/bots.ts'
 import { createOrcaCall } from './orca/socket.ts'
 import type { Answer, Overview } from './protocol.ts'
@@ -44,7 +44,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.panels.post('changed', { runs })
     void orca.host.call('statusBar.update', { id: 'multica-bot', ...statusBar(current.states(), runs) }).catch(() => {})
   }
-  const current = new Fleet({ orca: bots, store, version: manifest.version, readLocalLogin, log: (message) => orca.log(message), onChange: changed })
+  const current = new Fleet({ orca: bots, store, version: manifest.version, readLocalLogins, log: (message) => orca.log(message), onChange: changed })
   fleet = current
 
   orca.panels.handle('overview', async (): Promise<Overview> => {
@@ -75,7 +75,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       }))
     }
   })
-  orca.panels.handle('login', (input) => answer(current.signIn(input).then((found) => found.length)))
+  orca.panels.handle('login', (input) => answer(current.signIn(input)))
   orca.panels.handle('workspace.connect', ({ workspaceId }) => done(current.connect(workspaceId)))
   orca.panels.handle('workspace.disconnect', ({ workspaceId }) => done(current.disconnect(workspaceId)))
   orca.panels.handle('agents', ({ workspaceId }) => answer(current.agents(workspaceId).then((all) => all.map(({ id, name }) => ({ id, name })))))

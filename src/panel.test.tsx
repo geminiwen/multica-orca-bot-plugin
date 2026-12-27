@@ -225,7 +225,7 @@ test('首次使用只呈现聚焦登录页，不出现三个空分区；手动�
     overview: () => view,
     login: (input) => {
       logins.push(input)
-      view = { ...view, available: [{ id: 'w1', name: '甲工作区', slug: 'jia' }] }
+      view = { ...view, available: [{ id: 'w1', name: '甲工作区', slug: 'jia', serverUrl: 'https://multica.example.test' }] }
       return { ok: true, value: 1 }
     }
   })
@@ -316,8 +316,8 @@ test('登录后列出工作区，一个个连接；连接失败时显示原因�
       view = {
         ...view,
         available: [
-          { id: 'w1', name: '甲', slug: 'w1' },
-          { id: 'w2', name: '乙', slug: 'w2' }
+          { id: 'w1', name: '甲', slug: 'w1', serverUrl: 'https://multica.example.test' },
+          { id: 'w2', name: '乙', slug: 'w2', serverUrl: 'https://multica.example.test' }
         ]
       }
       return { ok: true, value: 2 }

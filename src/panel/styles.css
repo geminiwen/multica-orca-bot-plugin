@@ -428,6 +428,10 @@ select {
   border-bottom: 1px solid var(--m-line-subtle);
 }
 
+.list-divider:first-child {
+  border-top: 0;
+}
+
 .row {
   display: flex;
   flex-direction: column;

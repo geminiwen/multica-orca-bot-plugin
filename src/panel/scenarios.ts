@@ -92,9 +92,9 @@ export const PANEL_SCENARIOS: Record<string, PanelScenario> = {
     label: '已登录未连接',
     overview: makeOverview({
       available: [
-        { id: 'w1', name: '核心研发', slug: 'core-eng' },
-        { id: 'w2', name: '产品设计', slug: 'product-design' },
-        { id: 'w3', name: '基础设施', slug: 'infra-ops' }
+        { id: 'w1', name: '核心研发', slug: 'core-eng', serverUrl: 'https://multica.example.test' },
+        { id: 'w2', name: '产品设计', slug: 'product-design', serverUrl: 'https://multica.example.test' },
+        { id: 'w3', name: '基础设施', slug: 'infra-ops', serverUrl: 'https://multica.example.test' }
       ]
     })
   },
@@ -151,6 +151,18 @@ export const PANEL_SCENARIOS: Record<string, PanelScenario> = {
           startedAt: FIXED_NOW - 18_000
         }
       ]
+    })
+  },
+  multiSite: {
+    id: 'multiSite',
+    label: '几个站点',
+    overview: makeOverview({
+      workspaces: [
+        space('w1', '核心研发', { slug: 'core-eng' }),
+        space('w2', '核心研发', { slug: 'core', serverUrl: 'https://multica.partner.test' })
+      ],
+      available: [{ id: 'w3', name: '基础设施', slug: 'infra-ops', serverUrl: 'https://multica.example.test' }],
+      bindings: normalBindings.slice(0, 2).map((b) => ({ ...b, workspaceName: '核心研发' }))
     })
   },
   offline: {
@@ -227,7 +239,7 @@ export const PANEL_SCENARIOS: Record<string, PanelScenario> = {
     label: '操作失败',
     overview: makeOverview({
       workspaces: [space('w1', '核心研发')],
-      available: [{ id: 'w2', name: '产品设计', slug: 'product-design' }],
+      available: [{ id: 'w2', name: '产品设计', slug: 'product-design', serverUrl: 'https://multica.example.test' }],
       bindings: [normalBindings[0]]
     }),
     ui: { problem: '工作区里已经有叫「写代码」的 agent，请换个名字' }

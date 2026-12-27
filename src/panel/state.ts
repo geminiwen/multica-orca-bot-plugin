@@ -125,6 +125,22 @@ export function onlineWorkspaces(overview: Overview | null): WorkspaceView[] {
   return overview.workspaces.filter((w) => w.enabled && w.daemon.state === 'online')
 }
 
+/** 按站点分组，顺序是第一次出现的顺序。 */
+export function sites(overview: Overview): { serverUrl: string; workspaces: Overview['workspaces']; available: Overview['available'] }[] {
+  const urls = new Set([...overview.workspaces, ...overview.available].map((w) => w.serverUrl))
+  return [...urls].map((serverUrl) => ({
+    serverUrl,
+    workspaces: overview.workspaces.filter((w) => w.serverUrl === serverUrl),
+    available: overview.available.filter((w) => w.serverUrl === serverUrl)
+  }))
+}
+
+/** 有几个站点时，工作区名字后面带上站点，免得重名分不清。 */
+export function workspaceLabel(overview: Overview, workspaceId: string, name: string): string {
+  const site = overview.workspaces.find((w) => w.id === workspaceId)
+  return site && sites(overview).length > 1 ? `${name} · ${formatHost(site.serverUrl)}` : name
+}
+
 export function isFirstUse(overview: Overview): boolean {
   return overview.workspaces.length === 0 && overview.available.length === 0
 }

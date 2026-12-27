@@ -1,11 +1,11 @@
 // 面板上的设置：登录、连接几个工作区、把 agent 对应到 bot。
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
 import { Fleet } from '../src/daemon/fleet.ts'
 import { Store } from '../src/daemon/store.ts'
-import { readLocalLogin } from '../src/multica/login.ts'
+import { readLocalLogins, type Login } from '../src/multica/login.ts'
 import { createOrcaBots } from '../src/orca/bots.ts'
 import { createOrcaCall } from '../src/orca/socket.ts'
 import { FakeMultica, FakeOrca, FAST, mark, memory, until } from './fakes.ts'
@@ -18,13 +18,15 @@ async function setup() {
   const secrets = memory()
   const store = new Store(data, secrets)
   const fleets: Fleet[] = []
+  /** 本机 multica 登录过的站点。 */
+  const logins: Login[] = [{ serverUrl: multica.url, token: multica.token }]
   const open = async () => {
     const fleet = new Fleet({
       orca: createOrcaBots(createOrcaCall(() => orca.dir)),
       store,
       version: '0',
       timing: FAST,
-      readLocalLogin: async () => ({ serverUrl: multica.url, token: multica.token }),
+      readLocalLogins: async () => logins,
       log: () => {},
       onChange: () => {}
     })
@@ -36,7 +38,7 @@ async function setup() {
     await Promise.all(fleets.map((f) => f.stop()))
     await Promise.all([multica.close(), orca.close()])
   }
-  return { multica, orca, data, secrets, store, open, close }
+  return { multica, orca, data, secrets, store, logins, open, close }
 }
 
 let env: Awaited<ReturnType<typeof setup>>
@@ -47,7 +49,7 @@ const online = (fleet: Fleet, ...ids: string[]) => until('连上', () => ids.eve
 test('同时接几个工作区：各用各的凭证，任务按工作区找到自己的 bot', async () => {
   env = await setup()
   const fleet = await env.open()
-  assert.equal((await fleet.signIn(null)).length, 3)
+  assert.equal(await fleet.signIn(null), 3)
   await fleet.connect('workspace-1')
   await fleet.connect('workspace-3')
   await online(fleet, 'workspace-1', 'workspace-3')
@@ -125,7 +127,8 @@ test('手动填的凭证本来就只限一个工作区：直接用它', async ()
   env = await setup()
   env.multica.scoped.set('pasted-token', 'workspace-2')
   const fleet = await env.open()
-  assert.deepEqual((await fleet.signIn({ serverUrl: env.multica.url, token: ' pasted-token ' })).map((w) => w.id), ['workspace-2'])
+  assert.equal(await fleet.signIn({ serverUrl: env.multica.url, token: ' pasted-token ' }), 1)
+  assert.deepEqual(fleet.found().map((w) => w.id), ['workspace-2'])
   await fleet.connect('workspace-2')
   await online(fleet, 'workspace-2')
   assert.equal(await env.store.token('workspace-2'), 'pasted-token')
@@ -161,15 +164,75 @@ test('只能选用这个 runtime、还没有对应关系的 agent；重名和不
   assert.equal(env.multica.agents.length, 2, 'Multica 里的 agent 还在')
 })
 
-test('读本机登录信息：没有文件或没登录时说明怎么办', async () => {
+async function secondSite() {
+  const other = new FakeMultica()
+  other.token = 'other-login-token'
+  other.workspaces = [{ id: 'workspace-9', name: '工作区 1', slug: 'w9' }]
+  await other.listen()
+  return other
+}
+
+test('几个站点同时连：登录第二个不会顶掉第一个，任务各回各的站点', async () => {
+  env = await setup()
+  const other = await secondSite()
+  try {
+    const fleet = await env.open()
+    await fleet.signIn(null)
+    assert.equal(await fleet.signIn({ serverUrl: other.url, token: other.token }), 1)
+    assert.equal(fleet.found().length, 4)
+    await fleet.connect('workspace-1')
+    await fleet.connect('workspace-9')
+    await online(fleet, 'workspace-1', 'workspace-9')
+    assert.deepEqual([env.multica.registered, other.registered], [1, 1])
+
+    await fleet.addBinding({ workspaceId: 'workspace-9', agent: { name: '写代码' }, botId: 'bot-dev' })
+    assert.deepEqual([env.multica.agents.length, other.agents.length], [0, 1])
+    env.orca.onMessage = (chat, text) => env.orca.reply(chat, `好了\n${mark(text, 'done')}`)
+    other.addIssue('i9', '另一个站点的活')
+    const id = other.assign(other.agents[0].id, 'i9', {}, 'workspace-9')
+    await until('完成', () => other.task(id).status === 'completed')
+
+    // 一个站点断线，另一个不受影响。
+    await other.close()
+    await until('发现断线', () => fleet.state('workspace-9').state === 'offline')
+    assert.equal(fleet.state('workspace-1').state, 'online')
+  } finally {
+    await other.close().catch(() => {})
+  }
+})
+
+test('本机登录过几个站点：一次都找出来；有一个登不上时说明是哪个，其他照常', async () => {
+  env = await setup()
+  const other = await secondSite()
+  try {
+    env.logins.push({ serverUrl: other.url, token: other.token })
+    const fleet = await env.open()
+    assert.equal(await fleet.signIn(null), 4)
+
+    env.logins[1] = { serverUrl: other.url, token: 'expired' }
+    const second = await env.open()
+    await assert.rejects(second.signIn(null), new RegExp(`登录 ${new URL(other.url).host} 没有成功`))
+    assert.equal(second.found().length, 3)
+    await second.connect('workspace-1')
+    await online(second, 'workspace-1')
+  } finally {
+    await other.close()
+  }
+})
+
+test('读本机登录信息：包括 --profile 建的；一个都没有时说明怎么办', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'multica-login-'))
   try {
-    const path = join(dir, 'config.json')
-    await assert.rejects(readLocalLogin(path), /multica login/)
-    writeFileSync(path, JSON.stringify({ server_url: 'https://multica.example.test' }))
-    await assert.rejects(readLocalLogin(path), /multica login/)
-    writeFileSync(path, JSON.stringify({ server_url: 'https://multica.example.test', token: 'fake' }))
-    assert.deepEqual(await readLocalLogin(path), { serverUrl: 'https://multica.example.test', token: 'fake' })
+    await assert.rejects(readLocalLogins(dir), /multica login/)
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ server_url: 'https://multica.example.test' }))
+    await assert.rejects(readLocalLogins(dir), /multica login/)
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ server_url: 'https://a.example.test', token: 'fake-a' }))
+    mkdirSync(join(dir, 'profiles', 'b'), { recursive: true })
+    writeFileSync(join(dir, 'profiles', 'b', 'config.json'), JSON.stringify({ server_url: 'https://b.example.test', token: 'fake-b' }))
+    assert.deepEqual(await readLocalLogins(dir), [
+      { serverUrl: 'https://a.example.test', token: 'fake-a' },
+      { serverUrl: 'https://b.example.test', token: 'fake-b' }
+    ])
   } finally {
     rmSync(dir, { recursive: true })
   }
