@@ -76,6 +76,8 @@ export function socketDirIsTrusted(endpoint: string, uid: number | undefined = p
 export interface CallOptions {
   /** 请求编号：同一个编号重发，Orca 只执行一次。 */
   requestId?: string
+  /** 只查这个编号以前执行过没有，没有就报 retry_not_replayable，绝不执行。 */
+  replayOnly?: boolean
   timeoutMs?: number
 }
 
@@ -119,7 +121,8 @@ export function createOrcaCall(userDataDir: () => string = orcaUserDataDir): Orc
             authToken: meta.authToken,
             method,
             params,
-            ...(options.requestId ? { orchestrationRequestId: options.requestId } : {})
+            ...(options.requestId ? { orchestrationRequestId: options.requestId } : {}),
+            ...(options.replayOnly ? { orchestrationContractVersion: 2 } : {})
           })}\n`
         )
       })

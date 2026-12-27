@@ -14,6 +14,9 @@ function cut(text: string, max: number, note: string): string {
 export const doneMark = (nonce: string): string => `[[multica-done:${nonce}]]`
 export const failedMark = (nonce: string): string => `[[multica-failed:${nonce}]]`
 
+/** 每次任务的第一行。看回答时靠它找到这次任务从哪里开始，放在开头是因为长消息的末尾会被截掉。 */
+export const heading = (nonce: string): string => `（Multica 任务编号 ${nonce}）`
+
 function rules(nonce: string): string {
   return `## 和 Multica 的约定
 
@@ -32,7 +35,7 @@ const who = (type: string): string => (type === 'agent' ? 'agent' : type === 'me
 /** 新聊天，或者同一个 issue 重新指派：把 issue 完整说一遍。 */
 export function fullBrief(input: { task: ClaimedTask; issue: Issue; comments: Comment[]; nonce: string }): string {
   const { task, issue, comments, nonce } = input
-  const parts = [`Multica 派来一个任务：${issue.identifier} ${issue.title}`.trim()]
+  const parts = [`${heading(nonce)}\n\nMultica 派来一个任务：${issue.identifier} ${issue.title}`.trim()]
   const instructions = task.agent?.instructions?.trim()
   if (instructions) parts.push(`## 对你的要求（agent「${task.agent?.name ?? ''}」的设置）\n\n${instructions}`)
   const description = issue.description?.trim()
@@ -52,7 +55,7 @@ export function fullBrief(input: { task: ClaimedTask; issue: Issue; comments: Co
 
 /** 老聊天里的新评论：前面都说过了，只说新的。 */
 export function followUp(input: { task: ClaimedTask; issueKey: string; nonce: string }): string {
-  return [`Multica 上 ${input.issueKey} 有新评论，请继续处理。`, newComment(input.task), rules(input.nonce)].join('\n\n')
+  return [`${heading(input.nonce)}\n\nMultica 上 ${input.issueKey} 有新评论，请继续处理。`, newComment(input.task), rules(input.nonce)].join('\n\n')
 }
 
 function newComment(task: ClaimedTask): string {
@@ -74,9 +77,9 @@ export const STOP_TEXT = {
   timeout: '这个任务已经超过 20 小时，Multica 不再等结果了。请停下，并停掉你为它派出去的 agent。'
 } as const
 
-/** 标记必须在回答的最后一行；中间提到标记不算。 */
+/** 标记必须单独占回答的最后一行；一句话里提到标记不算。 */
 export function readResult(reply: string, nonce: string): { ok: boolean; text: string } | null {
-  const match = reply.match(new RegExp(`(?:^|\\n)?[ \\t\`*]*\\[\\[multica-(done|failed):${nonce}\\]\\][\\s\`*。.]*$`))
+  const match = reply.match(new RegExp(`(?:^|\\n)[ \\t\`*]*\\[\\[multica-(done|failed):${nonce}\\]\\][\\s\`*。.]*$`))
   if (!match) return null
   return { ok: match[1] === 'done', text: reply.slice(0, match.index).trimEnd() }
 }

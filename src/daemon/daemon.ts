@@ -16,12 +16,26 @@ export type DaemonState =
 
 const MAX_RUNS = 10
 
+/** 一次只做一件事，按先后排队。 */
+export type Lock = <T>(job: () => Promise<T>) => Promise<T>
+
+export function createLock(): Lock {
+  let last: Promise<unknown> = Promise.resolve()
+  return (job) => {
+    const next = last.then(job)
+    last = next.catch(() => {})
+    return next
+  }
+}
+
 export interface DaemonOptions {
   orca: OrcaBots
   multica: Multica
   store: Store
   workspaceId: string
   version: string
+  /** 开聊天用的锁。几个工作区可能对应到同一个 bot，所以要共用一把。 */
+  openingChat: Lock
   timing?: Timing
   log(message: string): void
   onChange(): void
@@ -36,8 +50,8 @@ export class Daemon {
   private jobs = new Set<Promise<void>>()
   /** 同一个 agent 的同一个 issue 排队做：上一个任务还在让 bot 停下时，重试的任务先等着。 */
   private lines = new Map<string, Promise<void>>()
-  private opening: Promise<unknown> = Promise.resolve()
-  private runtimeId = ''
+  /** 登记成功后才有。 */
+  runtimeId = ''
 
   constructor(options: DaemonOptions) {
     this.options = options
@@ -83,7 +97,7 @@ export class Daemon {
     this.setState({ state: 'connecting' })
     // 先接上次留下的任务，不等登记成功：已取消的要尽快让 bot 停下。
     // 注意不调用 recover-orphans，它会把还在跑的任务都判为失败。
-    for (const record of await this.options.store.runs()) this.track(record, (run) => run.resume())
+    for (const record of await this.options.store.runs(this.options.workspaceId)) this.track(record, (run) => run.resume())
     await this.register()
     this.spawn(this.every(this.timing.heartbeat, () => this.heartbeat()))
     this.spawn(this.every(this.timing.renewToken, () => this.options.multica.renewToken()))
@@ -151,6 +165,7 @@ export class Daemon {
     if (this.runs.has(task.id)) return
     const record = newRun({
       taskId: task.id,
+      workspaceId: this.options.workspaceId,
       runtimeId: task.runtime_id,
       dispatchedAt: task.dispatched_at,
       agentId: task.agent_id,
@@ -189,11 +204,7 @@ export class Daemon {
       store: this.options.store,
       timing: this.timing,
       signal: this.stopper.signal,
-      openingChat: (job) => {
-        const next = this.opening.then(job)
-        this.opening = next.catch(() => {})
-        return next
-      },
+      openingChat: this.options.openingChat,
       log: (message) => this.options.log(message),
       changed: () => this.options.onChange()
     }

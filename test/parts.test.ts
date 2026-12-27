@@ -11,6 +11,7 @@ test('标记只认最后一行、只认本次任务的编号', () => {
   assert.deepEqual(readResult('好了\n\n`[[multica-done:ab12]]`\n', 'ab12'), { ok: true, text: '好了' })
   assert.deepEqual(readResult('不行\n**[[multica-failed:ab12]]**', 'ab12'), { ok: false, text: '不行' })
   assert.equal(readResult('做完我会写 [[multica-done:ab12]]，现在还没好', 'ab12'), null)
+  assert.equal(readResult('还没做完，先不发 [[multica-done:ab12]]', 'ab12'), null)
   assert.equal(readResult('好了\n[[multica-done:ffff]]', 'ab12'), null)
 })
 
@@ -52,17 +53,27 @@ test('没设置过连接：后台不联网，面板能看到 Orca 的情况', as
   const orca = new FakeOrca()
   await orca.listen()
   process.env.ORCA_USER_DATA_PATH = orca.dir
-  const host = mockHost({ storage: { bindings: [{ agentId: 'a', agentName: '写代码', botId: 'gone', botName: '老 bot', enabled: true }] } })
+  const host = mockHost({ storage: { bindings: [{ workspaceId: 'w1', agentId: 'a', agentName: '写代码', botId: 'gone', botName: '老 bot', enabled: true }] } })
   const mounted = await mountWorker(worker, { host })
   try {
     const view = await mounted.request('overview')
-    assert.equal(view.connection, null)
-    assert.deepEqual(view.daemon, { state: 'off' })
-    assert.deepEqual(view.orca, { ok: true, version: '1.4.324', bots: 2 })
+    assert.deepEqual([view.workspaces, view.available, view.runs], [[], [], []])
+    assert.ok(view.orca.ok && view.orca.bots.length === 2)
     assert.equal(view.bindings[0].problem, 'bot 已经不存在')
+    // 出错时面板拿到的是能看懂的原因。
+    assert.deepEqual(await mounted.request('login', { serverUrl: 'http://multica.example.test', token: 'x' }), {
+      ok: false, error: 'Multica 服务器地址要用 https（本机地址除外），否则凭证会明文传输'
+    })
     assert.deepEqual(mounted.refusals, [])
   } finally {
     await mounted.deactivate()
     await orca.close()
   }
+})
+
+test('状态栏显示几个工作区里最要紧的情况', () => {
+  assert.equal(worker.statusBar([], 0).tone, 'neutral')
+  assert.equal(worker.statusBar([{ state: 'online' }, { state: 'online' }], 2).text, 'Multica 2')
+  assert.equal(worker.statusBar([{ state: 'online' }, { state: 'offline', error: 'x' }], 0).tone, 'warning')
+  assert.equal(worker.statusBar([{ state: 'offline', error: 'x' }, { state: 'unauthorized' }], 0).tone, 'danger')
 })

@@ -5,7 +5,7 @@ import { createServer as createHttp, type IncomingMessage } from 'node:http'
 import { createServer as createSocket, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Daemon } from '../src/daemon/daemon.ts'
+import { createLock, Daemon } from '../src/daemon/daemon.ts'
 import { Store, type Binding, type KeyValueList } from '../src/daemon/store.ts'
 import type { Timing } from '../src/daemon/timing.ts'
 import { createMultica } from '../src/multica/client.ts'
@@ -31,6 +31,7 @@ export const wait = (ms: number): Promise<void> => new Promise((resolve) => setT
 // ── 假的 Multica ────────────────────────────────────────────
 
 interface FakeTask {
+  workspaceId: string
   status: string
   claim: Json
   token: string
@@ -51,7 +52,13 @@ export class FakeMultica {
   paths: string[] = []
   /** 接下来这么多次请求返回 503。 */
   breakNext = 0
+  /** 每次请求之前先看一眼：返回状态码就直接用它回答。 */
+  intercept: (path: string) => number | void = () => {}
   registered = 0
+  workspaces = [1, 2, 3].map((n) => ({ id: `workspace-${n}`, name: `工作区 ${n}`, slug: `w${n}` }))
+  /** 只限一个工作区的凭证 → 工作区。 */
+  scoped = new Map<string, string>()
+  agents: { id: string; name: string; runtime_id: string; workspace: string; permission_mode?: string }[] = []
   private server = createHttp((req, res) => {
     void this.handle(req).then(([status, body]) => {
       res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -74,11 +81,12 @@ export class FakeMultica {
   }
 
   /** 派一个任务；带 comment 就是评论触发的。 */
-  assign(agentId: string, issueId: string, extra: Json = {}): string {
+  assign(agentId: string, issueId: string, extra: Json = {}, workspaceId = 'workspace-1'): string {
     const id = randomUUID()
     const issue = this.issues.get(issueId)
     const token = `task-token-${id}`
     this.tasks.set(id, {
+      workspaceId,
       status: 'queued',
       token,
       reports: [],
@@ -107,6 +115,8 @@ export class FakeMultica {
     const url = new URL(req.url!, this.url)
     const path = url.pathname
     this.paths.push(`${req.method} ${path}`)
+    const forced = this.intercept(path)
+    if (forced) return [forced, {}]
     if (this.breakNext > 0) {
       this.breakNext--
       return [503, { error: 'busy' }]
@@ -123,16 +133,34 @@ export class FakeMultica {
       return [200, { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description }]
     }
 
-    if (auth !== this.token) return [401, {}]
-    if (path === '/api/daemon/register') {
-      this.registered++
-      return [200, { runtimes: [{ id: 'runtime-1', provider: body.runtimes[0].type }] }]
+    const only = this.scoped.get(auth ?? '')
+    if (auth !== this.token && !only) return [401, {}]
+    if (path === '/api/workspaces') return [200, this.workspaces.filter((w) => !only || w.id === only)]
+    if (path === '/api/tokens') {
+      if (only) return [403, {}]
+      const token = `scoped-token-${randomUUID()}`
+      this.scoped.set(token, body.workspace_id)
+      return [201, { token }]
     }
-    if (path === '/api/daemon/heartbeat') return [200, { runtimes: [{ runtime_id: 'runtime-1', status: 'ok' }] }]
+    if (path === '/api/agents') {
+      const workspace = String(req.headers['x-workspace-id'])
+      if (only && only !== workspace) return [403, {}]
+      if (req.method === 'GET') return [200, this.agents.filter((a) => a.workspace === workspace)]
+      if (this.agents.some((a) => a.workspace === workspace && a.name === body.name)) return [409, {}]
+      const agent = { id: randomUUID(), workspace, name: body.name, runtime_id: body.runtime_id, permission_mode: body.permission_mode }
+      this.agents.push(agent)
+      return [201, agent]
+    }
+    if (path === '/api/daemon/register') {
+      if (only && only !== body.workspace_id) return [403, {}]
+      this.registered++
+      return [200, { runtimes: [{ id: body.workspace_id.replace('workspace', 'runtime'), provider: body.runtimes[0].type }] }]
+    }
+    if (path === '/api/daemon/heartbeat') return [200, { runtimes: [{ runtime_id: body.runtime_ids[0], status: 'ok' }] }]
     if (path === '/api/daemon/tasks/claim') {
-      const tasks = [...this.tasks.values()].filter((t) => t.status === 'queued').slice(0, body.max_tasks)
+      const tasks = [...this.tasks.values()].filter((t) => t.status === 'queued' && t.workspaceId.replace('workspace', 'runtime') === body.runtime_ids[0]).slice(0, body.max_tasks)
       for (const t of tasks) t.status = 'dispatched'
-      return [200, { tasks: tasks.map((t) => ({ ...t.claim, runtime_id: 'runtime-1' })) }]
+      return [200, { tasks: tasks.map((t) => ({ ...t.claim, runtime_id: body.runtime_ids[0] })) }]
     }
     const match = path.match(/^\/api\/daemon\/tasks\/([^/]+)\/(.+)$/)
     const task = match && this.tasks.get(match[1])
@@ -172,7 +200,10 @@ export interface FakeChat {
   botId: string
   /** bot 收到的消息，now 表示要求插进正在跑的那一轮。 */
   inbox: { text: string; now: boolean }[]
-  replies: { text: string; shortened?: boolean }[]
+  /** bot 说过的话；after 是说这句时已经收到几条消息，用来还原先后顺序。 */
+  replies: { text: string; shortened?: boolean; after: number }[]
+  /** 用户清空对话后，接在后面的聊天。 */
+  next?: string
   working: boolean
   workers: number
   approval: boolean
@@ -191,6 +222,8 @@ export class FakeOrca {
   onMessage: (chat: FakeChat, text: string) => void = (chat) => void (chat.working = true)
   /** 接下来这么多次 agent.send：处理了，但不回答就断开。 */
   dropSendReplies = 0
+  /** 每次请求之前先看一眼：返回错误代号就按这个错误拒绝。 */
+  intercept: (method: string) => string | void = () => {}
   private receipts = new Map<string, { params: string; result: Json }>()
   private sockets = new Set<Socket>()
   private server = createSocket((socket) => {
@@ -243,12 +276,14 @@ export class FakeOrca {
 
   /** bot 说一句话并停下。 */
   reply(chat: FakeChat, text: string, shortened = false): void {
-    chat.replies.push({ text, shortened })
+    chat.replies.push({ text, shortened, after: chat.inbox.length })
     chat.working = false
   }
 
-  private call({ method, params, orchestrationRequestId }: Json): Json {
+  private call({ method, params, orchestrationRequestId, orchestrationContractVersion }: Json): Json {
     const refuse = (code: string) => Object.assign(new Error(code), { code })
+    const refused = this.intercept(method)
+    if (refused) throw refuse(refused)
     switch (method) {
       case 'status.get':
         return { appVersion: '1.4.324', runtimeId: this.runtimeId }
@@ -269,9 +304,11 @@ export class FakeOrca {
         const old = this.receipts.get(orchestrationRequestId)
         if (old && old.params !== key) throw refuse('request_mismatch')
         if (old) return old.result
-        const chat = this.chats.get(params.id)
+        if (orchestrationContractVersion === 2) throw refuse('retry_not_replayable')
+        let chat = this.chats.get(params.id)
+        while (chat?.next) chat = this.chats.get(chat.next)
         if (!chat) throw refuse('agent_unknown')
-        const result = { status: 'accepted', receipt: {} }
+        const result = { status: 'accepted', receipt: { orcaSessionId: params.id, chat: { sessionId: chat.id } } }
         this.receipts.set(orchestrationRequestId, { params: key, result })
         chat.inbox.push({ text: params.text, now: params.now === true })
         this.onMessage(chat, params.text)
@@ -280,12 +317,16 @@ export class FakeOrca {
       case 'agentSession.history': {
         const chat = this.chats.get(params.sessionId)
         if (!chat) throw refuse('agent_unknown')
-        const items: Json[] = chat.inbox.map((m, i) => message(`u${i}`, 'user', m.text))
+        const items: Json[] = []
+        for (let n = 0; n <= chat.inbox.length; n++) {
+          if (n > 0) items.push(message(`u${n}`, 'user', chat.inbox[n - 1].text))
+          chat.replies.forEach((r, i) => {
+            if (r.after !== n) return
+            items.push(r.shortened ? { ...message(`a${i}`, 'assistant', `${r.text.slice(0, 5)}…`), shortened: true } : message(`a${i}`, 'assistant', r.text))
+          })
+        }
         // 子 agent 说的话不能当成 bot 的回答。
         items.push({ ...message('sub', 'assistant', chat.inbox.at(-1)?.text ?? ''), agentId: 'sub-1' })
-        chat.replies.forEach((r, i) =>
-          items.push(r.shortened ? { ...message(`a${i}`, 'assistant', `${r.text.slice(0, 5)}…`), shortened: true } : message(`a${i}`, 'assistant', r.text))
-        )
         if (chat.approval) items.push({ itemId: 'p1', body: { kind: 'approval', resolution: { state: 'pending' } } })
         return {
           ok: true,
@@ -327,7 +368,7 @@ export function memory(): KeyValueList & { all: Map<string, unknown> } {
 }
 
 export const binding = (agentId: string, botId: string, extra: Partial<Binding> = {}): Binding => ({
-  agentId, agentName: agentId, botId, botName: botId, enabled: true, ...extra
+  workspaceId: 'workspace-1', agentId, agentName: agentId, botId, botName: botId, enabled: true, ...extra
 })
 
 export async function setup(bindings: Binding[] = [binding('agent-dev', 'bot-dev'), binding('agent-research', 'bot-research')]) {
@@ -346,6 +387,7 @@ export async function setup(bindings: Binding[] = [binding('agent-dev', 'bot-dev
       store: new Store(data, secrets),
       workspaceId: 'workspace-1',
       version: '0.0.0',
+      openingChat: createLock(),
       timing: { ...FAST, ...timing },
       log: (line) => logs.push(line),
       onChange: () => {}

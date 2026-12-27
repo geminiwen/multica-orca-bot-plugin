@@ -48,7 +48,25 @@ export interface Comment {
   created_at: string
 }
 
+export interface Workspace {
+  id: string
+  name: string
+  slug: string
+}
+
+export interface Agent {
+  id: string
+  name: string
+  runtimeId: string
+}
+
 export interface Multica {
+  workspaces(): Promise<Workspace[]>
+  /** 申请一个只限这个工作区的凭证，90 天有效，后台会自动续期。 */
+  createToken(workspaceId: string, name: string): Promise<string>
+  agents(workspaceId: string): Promise<Agent[]>
+  /** 新建的 agent 只有本人能派活，同时只跑 1 个任务。 */
+  createAgent(workspaceId: string, runtimeId: string, name: string): Promise<Agent>
   register(input: { workspaceId: string; daemonId: string; version: string }): Promise<{ runtimeId: string }>
   /** false：服务器已经没有这个 runtime，要重新登记。 */
   heartbeat(runtimeId: string): Promise<boolean>
@@ -59,8 +77,9 @@ export interface Multica {
   taskStatus(taskId: string): Promise<string | null>
   pinSession(taskId: string, sessionId: string): Promise<void>
   report(taskId: string, seq: number, text: string): Promise<void>
-  complete(taskId: string, output: string, sessionId: string): Promise<void>
-  fail(taskId: string, error: string, reason: string, sessionId: string | null): Promise<void>
+  /** 返回任务最后的状态：如果在这之前已经被取消，会是 cancelled，结果不算数。 */
+  complete(taskId: string, output: string, sessionId: string): Promise<string>
+  fail(taskId: string, error: string, reason: string, sessionId: string | null): Promise<string>
   ackCancelled(taskId: string): Promise<void>
   renewToken(): Promise<void>
   /** 下面三个用任务自带的凭证，在 Multica 里算 agent 做的。 */
@@ -90,7 +109,7 @@ type Json = Record<string, any>
 export function createMultica(options: { serverUrl: string; token: string; timeoutMs?: number }): Multica {
   const base = checkServerUrl(options.serverUrl)
 
-  async function request(name: string, method: string, path: string, body?: unknown, token = options.token): Promise<any> {
+  async function request(name: string, method: string, path: string, body?: unknown, token = options.token, workspaceId?: string): Promise<any> {
     let response: Response
     let text: string
     try {
@@ -102,6 +121,7 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
         headers: {
           Authorization: `Bearer ${token}`,
           'X-Client-Platform': 'daemon',
+          ...(workspaceId ? { 'X-Workspace-ID': workspaceId } : {}),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
@@ -122,7 +142,34 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
   const task = (id: string) => `/api/daemon/tasks/${encodeURIComponent(id)}`
   const issuePath = (id: string) => `/api/issues/${encodeURIComponent(id)}`
 
+  const agent = (value: Json): Agent => ({ id: String(value.id), name: String(value.name), runtimeId: String(value.runtime_id ?? '') })
+
   return {
+    async workspaces() {
+      const result = await request('workspaces', 'GET', '/api/workspaces')
+      if (!Array.isArray(result)) throw new MulticaError(200, 'Multica 没有返回工作区列表')
+      return result.map((w: Json) => ({ id: String(w.id), name: String(w.name), slug: String(w.slug) }))
+    },
+
+    async createToken(workspaceId, name) {
+      const result = (await request('create token', 'POST', '/api/tokens', { name, workspace_id: workspaceId, expires_in_days: 90 })) as Json | null
+      if (typeof result?.token !== 'string' || !result.token) throw new MulticaError(200, 'Multica 没有返回新的凭证')
+      return result.token
+    },
+
+    async agents(workspaceId) {
+      const result = await request('agents', 'GET', '/api/agents', undefined, options.token, workspaceId)
+      if (!Array.isArray(result)) throw new MulticaError(200, 'Multica 没有返回 agent 列表')
+      return result.map(agent)
+    },
+
+    async createAgent(workspaceId, runtimeId, name) {
+      const body = { name, runtime_id: runtimeId, permission_mode: 'private', max_concurrent_tasks: 1 }
+      const result = (await request('create agent', 'POST', '/api/agents', body, options.token, workspaceId)) as Json | null
+      if (typeof result?.id !== 'string') throw new MulticaError(200, 'Multica 没有返回新建的 agent')
+      return agent(result)
+    },
+
     async register({ workspaceId, daemonId, version }) {
       const result = (await request('register', 'POST', '/api/daemon/register', {
         workspace_id: workspaceId,
@@ -183,15 +230,17 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
     },
 
     async complete(taskId, output, sessionId) {
-      await request('complete', 'POST', `${task(taskId)}/complete`, { output, session_id: sessionId })
+      const result = await request('complete', 'POST', `${task(taskId)}/complete`, { output, session_id: sessionId })
+      return String(result?.status)
     },
 
     async fail(taskId, error, reason, sessionId) {
-      await request('fail', 'POST', `${task(taskId)}/fail`, {
+      const result = await request('fail', 'POST', `${task(taskId)}/fail`, {
         error,
         failure_reason: reason,
         ...(sessionId ? { session_id: sessionId } : {})
       })
+      return String(result?.status)
     },
 
     async ackCancelled(taskId) {

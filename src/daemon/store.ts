@@ -11,14 +11,23 @@ export interface KeyValueList extends KeyValue {
   keys(): Promise<string[]>
 }
 
-export interface Connection {
-  serverUrl: string
+/** 一个连接过的 Multica 工作区。每个工作区有自己的凭证和 runtime。 */
+export interface WorkspaceLink {
   workspaceId: string
+  name: string
+  slug: string
+  serverUrl: string
   /** 用户点过「连接」并且没有断开。 */
   enabled: boolean
 }
 
+export interface FoundWorkspaces {
+  serverUrl: string
+  workspaces: { id: string; name: string; slug: string }[]
+}
+
 export interface Binding {
+  workspaceId: string
   agentId: string
   agentName: string
   botId: string
@@ -36,6 +45,7 @@ export interface ChatLink {
 /** 一个正在跑的任务。只存编号和名字，不存 issue 内容，凭证另放。 */
 export interface RunRecord {
   taskId: string
+  workspaceId: string
   runtimeId: string
   dispatchedAt: string
   agentId: string
@@ -62,7 +72,15 @@ export interface RunRecord {
   ending: null | 'cancelled' | 'lost' | 'timeout'
 }
 
-export function newRun(input: Pick<RunRecord, 'taskId' | 'runtimeId' | 'dispatchedAt' | 'agentId' | 'agentName' | 'issueId' | 'issueKey'>): RunRecord {
+/** 已经定下来、还没交上去的结果。 */
+export interface Outcome {
+  ok: boolean
+  text: string
+  /** 失败时给 Multica 的原因代号。 */
+  reason: string
+}
+
+export function newRun(input: Pick<RunRecord, 'taskId' | 'workspaceId' | 'runtimeId' | 'dispatchedAt' | 'agentId' | 'agentName' | 'issueId' | 'issueKey'>): RunRecord {
   return {
     ...input,
     botId: '',
@@ -94,12 +112,30 @@ export class Store {
     this.secrets = secrets
   }
 
-  async connection(): Promise<Connection | null> {
-    return ((await this.data.get('connection')) as Connection | null) ?? null
+  async workspaces(): Promise<WorkspaceLink[]> {
+    const saved = await this.data.get('workspaces')
+    return Array.isArray(saved) ? (saved as WorkspaceLink[]) : []
   }
 
-  async token(): Promise<string | null> {
-    return ((await this.secrets.get('token')) as string | null) ?? null
+  saveWorkspaces(links: WorkspaceLink[]): Promise<void> {
+    return this.data.set('workspaces', links)
+  }
+
+  /** 用本机登录找到的工作区，只有名字和编号，没有凭证。插件重新加载后面板还能接着选。 */
+  async found(): Promise<FoundWorkspaces | null> {
+    return ((await this.data.get('found')) as FoundWorkspaces | null) ?? null
+  }
+
+  saveFound(found: FoundWorkspaces | null): Promise<void> {
+    return found ? this.data.set('found', found) : this.data.delete('found')
+  }
+
+  async token(workspaceId: string): Promise<string | null> {
+    return ((await this.secrets.get(`token:${workspaceId}`)) as string | null) ?? null
+  }
+
+  saveToken(workspaceId: string, token: string): Promise<void> {
+    return this.secrets.set(`token:${workspaceId}`, token)
   }
 
   /** 本插件自己的 daemon 编号，第一次用时生成，以后不变。 */
@@ -114,6 +150,10 @@ export class Store {
   async bindings(): Promise<Binding[]> {
     const saved = await this.data.get('bindings')
     return Array.isArray(saved) ? (saved as Binding[]) : []
+  }
+
+  saveBindings(bindings: Binding[]): Promise<void> {
+    return this.data.set('bindings', bindings)
   }
 
   private async chats(): Promise<Record<string, ChatLink>> {
@@ -135,10 +175,10 @@ export class Store {
     return job
   }
 
-  async runs(): Promise<RunRecord[]> {
+  async runs(workspaceId: string): Promise<RunRecord[]> {
     const keys = (await this.data.keys()).filter((key) => key.startsWith('run:'))
     const all = await Promise.all(keys.map((key) => this.data.get(key)))
-    return (all as (RunRecord | null)[]).filter((run): run is RunRecord => run !== null)
+    return (all as (RunRecord | null)[]).filter((run): run is RunRecord => run?.workspaceId === workspaceId)
   }
 
   saveRun(run: RunRecord): Promise<void> {
@@ -153,7 +193,18 @@ export class Store {
     return this.secrets.set(`task:${taskId}`, token)
   }
 
+  /** 结果里有 issue 的内容，所以也放加密存储。 */
+  async outcome(taskId: string): Promise<Outcome | null> {
+    const saved = (await this.secrets.get(`result:${taskId}`)) as string | null
+    return saved ? (JSON.parse(saved) as Outcome) : null
+  }
+
+  saveOutcome(taskId: string, outcome: Outcome): Promise<void> {
+    return this.secrets.set(`result:${taskId}`, JSON.stringify(outcome))
+  }
+
   async forgetRun(taskId: string): Promise<void> {
+    await this.secrets.delete(`result:${taskId}`)
     await this.secrets.delete(`task:${taskId}`)
     await this.data.delete(`run:${taskId}`)
   }

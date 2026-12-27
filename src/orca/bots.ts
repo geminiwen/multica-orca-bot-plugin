@@ -27,7 +27,7 @@ export interface ChatState {
   background: boolean
   /** 最近一轮的结局。 */
   lastTurn: 'running' | 'success' | 'failure' | 'cancellation' | 'unknown' | 'none'
-  /** bot 自己（不是它的子 agent）最近几条回答的全文，新的在前。正在跑的时候不取，是空的。 */
+  /** 这次任务开始以后，bot 自己（不是它的子 agent）最近几条回答的全文，新的在前。正在跑的时候不取，是空的。 */
   replies: string[]
 }
 
@@ -35,9 +35,15 @@ export interface OrcaBots {
   status(): Promise<{ version: string | null }>
   listBots(): Promise<BotList>
   openChat(botId: string): Promise<string>
-  /** interrupt：插进正在跑的那一轮；否则排在后面。requestId 相同的重发不会重复。 */
-  send(chatId: string, text: string, requestId: string, interrupt?: boolean): Promise<void>
-  chatState(chatId: string): Promise<ChatState>
+  /**
+   * interrupt：插进正在跑的那一轮；否则排在后面。requestId 相同的重发不会重复。
+   * 返回真正收下消息的聊天编号：用户清空过对话时，会是接在后面的新聊天。
+   */
+  send(chatId: string, text: string, requestId: string, interrupt?: boolean): Promise<string>
+  /** 这个编号的消息以前交给过 Orca 没有。只查，不发。 */
+  wasSent(chatId: string, requestId: string): Promise<boolean>
+  /** since：只取这段文字所在的那条消息之后的回答。 */
+  chatState(chatId: string, since: string): Promise<ChatState>
   runningWorkers(chatId: string): Promise<number>
 }
 
@@ -104,7 +110,11 @@ export function createOrcaBots(call: OrcaCall): OrcaBots {
         'agent.send',
         await call('agent.send', { id: chatId, text, ...(interrupt ? { now: true } : {}) }, { requestId, timeoutMs: 60_000 })
       )
-      if (result.status === 'accepted') return
+      if (result.status === 'accepted') {
+        const accepted = result.receipt?.chat?.sessionId
+        if (typeof accepted !== 'string' || !accepted) throw shape('agent.send', '回执里没有聊天编号')
+        return accepted
+      }
       if (result.status === 'refused') {
         const code = typeof result.code === 'string' ? result.code : 'refused'
         throw new OrcaError(code, `Orca 没有收下发给 bot 的消息（${code}）`, false)
@@ -112,7 +122,19 @@ export function createOrcaBots(call: OrcaCall): OrcaBots {
       throw shape('agent.send', '不认识的结果')
     },
 
-    async chatState(chatId) {
+    async wasSent(chatId, requestId) {
+      try {
+        // 文字故意和原来的不同：编号用过，Orca 会说对不上；没用过，会说没有记录。两种都不会发出去。
+        await call('agent.send', { id: chatId, text: '（只查询，不发送）' }, { requestId, replayOnly: true })
+        return true
+      } catch (error) {
+        if (error instanceof OrcaError && error.code === 'request_mismatch') return true
+        if (error instanceof OrcaError && error.code === 'retry_not_replayable') return false
+        throw error
+      }
+    },
+
+    async chatState(chatId, since) {
       const method = 'agentSession.history'
       const result = object(method, await call(method, { sessionId: chatId, direction: 'tail', limit: 60 }))
       // ok:false 是让客户端丢掉旧游标，附带的仍是最新一页；这里每次都从头读，两种都能用。
@@ -126,7 +148,12 @@ export function createOrcaBots(call: OrcaCall): OrcaBots {
       const working = typeof page.working === 'boolean' ? page.working : lastTurn === 'running'
       const replies: string[] = []
       if (!working) {
+        // 找不到说明那条消息已经翻到更早的页，这一页全是之后的。
+        const from = page.items.findLastIndex(
+          (item: Json) => item?.body?.kind === 'message' && item.body.role === 'user' && messageText(item).includes(since)
+        )
         const items = page.items
+          .slice(from + 1)
           .filter((item: Json) => item?.body?.kind === 'message' && item.body.role === 'assistant' && !item.agentId && messageText(item).trim() !== '')
           .slice(-5)
           .reverse()

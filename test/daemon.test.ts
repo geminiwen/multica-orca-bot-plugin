@@ -13,7 +13,7 @@ const onlyChat = (botId: string) => {
 }
 const received = (botId: string) => until(`${botId} 收到消息`, () => env.orca.chatsOf(botId).some((c) => c.inbox.length > 0))
 const ended = (id: string) => until('任务结束', () => ['completed', 'failed'].includes(env.multica.task(id).status))
-const forgotten = () => until('记录清掉', () => ![...env.data.all.keys(), ...env.secrets.all.keys()].some((k) => /^(run|task):/.test(k)))
+const forgotten = () => until('记录清掉', () => ![...env.data.all.keys(), ...env.secrets.all.keys()].some((k) => /^(run|task|result):/.test(k)))
 
 test('派任务：bot 收到内容，做完后回答交回 Multica，issue 改成待检查', async () => {
   env = await setup()
@@ -212,7 +212,7 @@ test('还没交给 bot 就重启：报成可以自动重试的失败', async () 
   env.multica.addIssue('i1', '修登录')
   const id = env.multica.assign('agent-dev', 'i1')
   env.multica.task(id).status = 'running'
-  await env.data.set(`run:${id}`, { taskId: id, runtimeId: 'runtime-1', agentId: 'agent-dev', issueId: 'i1', sent: false, chatId: null, ending: null, startedAt: Date.now() })
+  await env.data.set(`run:${id}`, { taskId: id, workspaceId: 'workspace-1', runtimeId: 'runtime-1', agentId: 'agent-dev', issueId: 'i1', sent: false, chatId: null, ending: null, startedAt: Date.now() })
   env.start()
   await ended(id)
   assert.equal(env.multica.task(id).reason, 'runtime_recovery')
@@ -296,4 +296,142 @@ test('登录凭证失效：状态变成未登录；日志里没有凭证和 issu
   // 任务凭证只在加密存储里。
   assert.ok(!JSON.stringify([...env.data.all]).includes('task-token'))
   assert.ok(!JSON.stringify([...env.data.all]).includes('机密'))
+})
+
+// ── Codex 审查查出来的情况 ──────────────────────────────────
+
+test('消息已经发出、没等到回答就重启：认得已经发过，接着等，不会派两遍', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  const id = env.multica.assign('agent-dev', 'i1')
+  env.orca.dropSendReplies = 1
+  const first = env.start({ retry: 200 })
+  await received('bot-dev')
+  await first.stop()
+  env.start()
+  await until('接上了', () => env.multica.task(id).session)
+  const chat = onlyChat('bot-dev')
+  env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
+  await ended(id)
+  assert.equal(env.multica.task(id).output, '好了')
+  assert.equal(chat.inbox.length, 1)
+})
+
+test('开聊天的时候被取消：什么都不发给 bot', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  const id = env.multica.assign('agent-dev', 'i1')
+  env.orca.intercept = (method) => {
+    if (method === 'bots.session.start') env.multica.task(id).status = 'cancelled'
+  }
+  env.start()
+  await until('处理完', () => env.multica.task(id).acked)
+  await forgotten()
+  assert.equal(onlyChat('bot-dev').inbox.length, 0)
+})
+
+test('取消消息暂时发不出去：一直试到发出去为止，之后才确认取消', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  const id = env.multica.assign('agent-dev', 'i1')
+  env.start()
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  let failures = 0
+  env.orca.intercept = (method) => (method === 'agent.send' && failures++ < 4 ? (failures % 2 ? 'agent_unavailable' : 'runtime_error') : undefined)
+  env.multica.task(id).status = 'cancelled'
+  await until('确认取消', () => env.multica.task(id).acked)
+  assert.equal(onlyChat('bot-dev').inbox.length, 2)
+})
+
+test('用户清空过对话：追问会接到新聊天，以后也用新聊天', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  env.orca.onMessage = (chat, text) => env.orca.reply(chat, `好了\n${mark(text, 'done')}`)
+  const first = env.multica.assign('agent-dev', 'i1')
+  env.start()
+  await ended(first)
+  const old = onlyChat('bot-dev')
+  const next = { ...old, id: 'after-clear', inbox: [], replies: [] }
+  env.orca.chats.set(next.id, next)
+  old.next = next.id
+  const second = env.multica.assign('agent-dev', 'i1', { trigger_comment_id: 'c9', trigger_comment_content: '再加个测试' })
+  await ended(second)
+  assert.equal(env.multica.task(second).status, 'completed')
+  assert.equal(env.multica.task(second).session, 'after-clear')
+})
+
+test('这次没有回答就失败：不会把上一次的回答当成这次的', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  env.orca.onMessage = (chat, text) => env.orca.reply(chat, `上一次的回答\n${mark(text, 'done')}`)
+  const first = env.multica.assign('agent-dev', 'i1')
+  env.start()
+  await ended(first)
+  env.orca.onMessage = (chat) => void Object.assign(chat, { working: false, outcome: 'failure' })
+  const second = env.multica.assign('agent-dev', 'i1', { trigger_comment_id: 'c9', trigger_comment_content: '再加个测试' })
+  await ended(second)
+  assert.equal(env.multica.task(second).error, 'bot 最近一次运行出错了。')
+})
+
+test('电脑睡过头，醒来时 bot 早就做完了：交结果，不算超时', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  const id = env.multica.assign('agent-dev', 'i1')
+  const first = env.start()
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  await first.stop()
+  const chat = onlyChat('bot-dev')
+  env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
+  env.start({ maxRun: 0 })
+  await ended(id)
+  assert.equal(env.multica.task(id).output, '好了')
+})
+
+test('查不到派出去的 agent，但 bot 已经说做完：照样完成', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  env.orca.intercept = (method) => (method === 'orchestration.sessionWorkers' ? 'runtime_error' : undefined)
+  const id = env.multica.assign('agent-dev', 'i1')
+  env.start()
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  const chat = onlyChat('bot-dev')
+  env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
+  await ended(id)
+  assert.equal(env.multica.task(id).output, '好了')
+})
+
+test('交结果途中重启，聊天里又多了很多话：交的还是原来的结果', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  const id = env.multica.assign('agent-dev', 'i1')
+  let tried = false
+  env.multica.intercept = (path) => (path.endsWith('/complete') ? ((tried = true), 503) : undefined)
+  const first = env.start({ retry: 200 })
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  const chat = onlyChat('bot-dev')
+  env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
+  await until('交过一次', () => tried)
+  await first.stop()
+  for (let i = 0; i < 8; i++) env.orca.reply(chat, `后来的话 ${i}`)
+  env.multica.intercept = () => {}
+  env.start()
+  await ended(id)
+  assert.equal(env.multica.task(id).output, '好了')
+  assert.equal(chat.inbox.length, 1)
+  await forgotten()
+})
+
+test('交结果前一刻被取消：确认取消，不再叫 bot', async () => {
+  env = await setup()
+  env.multica.addIssue('i1', '修登录')
+  const id = env.multica.assign('agent-dev', 'i1')
+  env.multica.intercept = (path) => {
+    if (path.endsWith('/complete')) env.multica.task(id).status = 'cancelled'
+  }
+  env.start()
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  const chat = onlyChat('bot-dev')
+  env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
+  await until('确认取消', () => env.multica.task(id).acked)
+  assert.equal(chat.inbox.length, 1)
 })

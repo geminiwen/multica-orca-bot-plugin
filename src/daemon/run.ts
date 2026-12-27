@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { MulticaError, type ClaimedTask, type Multica } from '../multica/client.ts'
 import type { ChatState, OrcaBots } from '../orca/bots.ts'
 import { OrcaError } from '../orca/socket.ts'
-import { askForResult, followUp, forIssue, fullBrief, readResult, STOP_TEXT } from './brief.ts'
-import type { RunRecord, Store } from './store.ts'
+import { askForResult, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT } from './brief.ts'
+import type { Outcome, RunRecord, Store } from './store.ts'
 import { pause, type Timing } from './timing.ts'
 
 export interface RunContext {
@@ -33,11 +33,14 @@ class RunFailure extends Error {
   }
 }
 
+/** 还没交给 bot，Multica 那边就已经取消了。 */
+class NoLongerWanted extends Error {}
+
 /** 插件后台要停了：什么都不做，记录留着，下次启动接着来。 */
 class Stopped extends Error {}
 
 const ORCA_BUSY = new Set([
-  'orca_not_running', 'timeout', 'connection_lost', 'bad_response', 'runtime_busy', 'operation_unknown', 'runtime_unavailable'
+  'orca_not_running', 'timeout', 'connection_lost', 'bad_response', 'runtime_busy', 'operation_unknown', 'runtime_unavailable', 'agent_unavailable'
 ])
 const orcaTransient = (error: unknown): boolean => error instanceof OrcaError && ORCA_BUSY.has(error.code)
 const transient = (error: unknown): boolean => orcaTransient(error) || (error instanceof MulticaError && error.transient)
@@ -69,7 +72,14 @@ export class Run {
   /** 后台重启后，接着跑上次留下的任务。 */
   async resume(): Promise<void> {
     await this.guard(async () => {
-      if (this.record.sent) return this.watch()
+      const { record, ctx } = this
+      const outcome = await ctx.store.outcome(record.taskId)
+      if (outcome) return this.deliverOutcome(outcome)
+      // 上次停的时候可能消息已经发出去了，只是没来得及记下来。
+      if (!record.sent && record.chatId && (await this.retry(() => ctx.orca.wasSent(record.chatId!, record.sendId)))) {
+        await this.handedOver()
+      }
+      if (record.sent) return this.watch()
       const status = await this.retry(() => this.ctx.multica.taskStatus(this.record.taskId))
       if (status !== 'running' && status !== 'dispatched') return this.forget()
       throw new RunFailure('插件在把任务交给 bot 之前重启了', RETRY)
@@ -81,6 +91,10 @@ export class Run {
       await job()
     } catch (error) {
       if (error instanceof Stopped) return
+      if (error instanceof NoLongerWanted) {
+        await this.ctx.multica.ackCancelled(this.record.taskId).catch(() => {})
+        return this.forget()
+      }
       // 只有自己写的 RunFailure 会把原文写到 issue；其他错误只写代号，免得带出内容。
       const failure =
         error instanceof RunFailure ? error
@@ -156,13 +170,13 @@ export class Run {
   }
 
   private async deliver(task: ClaimedTask): Promise<void> {
-    const { store, multica, orca } = this.ctx
+    const { store, orca } = this.ctx
     const { record } = this
     if (!task.issue_id || task.chat_session_id || task.doc_id || task.autopilot_run_id || task.quick_create_prompt || task.wakeup_id) {
       throw new RunFailure('Orca bot 目前只处理 issue 的指派和评论，不支持这种任务')
     }
 
-    const binding = (await store.bindings()).find((b) => b.agentId === record.agentId)
+    const binding = (await store.bindings()).find((b) => b.agentId === record.agentId && b.workspaceId === record.workspaceId)
     if (!binding) throw new RunFailure('这个 agent 还没有对应的 Orca bot，请在 Orca 的插件面板里设置')
     if (!binding.enabled) throw new RunFailure('这个 agent 对应的 Orca bot 已经在插件面板里停用')
 
@@ -183,8 +197,7 @@ export class Run {
     if (link) {
       const text = task.trigger_comment_content ? followUp({ task, issueKey: record.issueKey, nonce: record.nonce }) : await this.brief(token, task)
       try {
-        await this.save({ chatId: link.chatId })
-        await this.retry(() => orca.send(link.chatId, text, record.sendId), 5)
+        await this.handOver(link.chatId, text)
         sent = true
       } catch (error) {
         if (!(error instanceof OrcaError && CHAT_GONE.has(error.code))) throw error
@@ -196,17 +209,43 @@ export class Run {
       const text = await this.brief(token, task)
       await this.ctx.openingChat(async () => {
         if (this.ctx.signal.aborted) throw new Stopped()
-        const chatId = await this.retry(() => orca.openChat(botId), 5)
-        await this.save({ chatId })
-        await this.retry(() => orca.send(chatId, text, record.sendId), 5)
+        await this.handOver(await this.retry(() => orca.openChat(botId), 5), text)
       })
     }
+    await this.handedOver()
+  }
+
+  /** 把第一条消息发给 bot。前面可能排过队，所以临发之前再确认一次任务没有被取消。 */
+  private async handOver(chatId: string, text: string): Promise<void> {
+    const { orca, multica } = this.ctx
+    const { record } = this
+    const status = await this.retry(() => multica.taskStatus(record.taskId), 5)
+    if (status === null || ['cancelled', 'failed', 'completed'].includes(status)) throw new NoLongerWanted()
+    await this.save({ chatId })
+    try {
+      const accepted = await this.retry(() => orca.send(chatId, text, record.sendId), 5)
+      if (accepted !== chatId) await this.save({ chatId: accepted })
+    } catch (error) {
+      // 不知道 Orca 收下没有时当作收下了：报失败会让 bot 没人管，重来又会做两遍。
+      if (!(error instanceof OrcaError && error.maybeSent && orcaTransient(error))) throw error
+      this.ctx.log(`任务 ${record.taskId} 不确定消息发到没有，先按发到处理：${describe(error)}`)
+    }
+  }
+
+  private async handedOver(): Promise<void> {
+    const { multica, log } = this.ctx
+    const { record } = this
     await this.save({ sent: true })
-    await store.saveChat(record.agentId, record.issueId, { botId, chatId: record.chatId!, at: Date.now() })
+    await this.rememberChat()
     await multica.pinSession(record.taskId, record.chatId!).catch((error) => {
-      this.ctx.log(`任务 ${record.taskId} 记聊天编号失败：${describe(error)}`)
+      log(`任务 ${record.taskId} 记聊天编号失败：${describe(error)}`)
     })
-    this.ctx.log(`任务 ${record.taskId} 已交给 bot ${botId}`)
+    log(`任务 ${record.taskId} 已交给 bot ${record.botId}`)
+  }
+
+  private rememberChat(): Promise<void> {
+    const { agentId, issueId, botId, chatId } = this.record
+    return this.ctx.store.saveChat(agentId, issueId, { botId, chatId: chatId!, at: Date.now() })
   }
 
   private async brief(token: string, task: ClaimedTask): Promise<string> {
@@ -225,10 +264,6 @@ export class Run {
 
     for (;;) {
       if (record.ending) return this.stopBot()
-      if (Date.now() - record.startedAt > timing.maxRun) {
-        await this.save({ ending: 'timeout' })
-        continue
-      }
       try {
         const status = await multica.taskStatus(record.taskId)
         // 结果已经交上去了，只是上次没来得及删记录。
@@ -242,38 +277,44 @@ export class Run {
         this.ctx.log(`任务 ${record.taskId} 查状态失败：${describe(error)}`)
       }
 
-      let state: ChatState
-      let workers: number
+      let step: string | null = null
+      let state: ChatState | null = null
       try {
-        state = await orca.chatState(record.chatId!)
-        workers = await orca.runningWorkers(record.chatId!)
+        state = await orca.chatState(record.chatId!, heading(record.nonce))
+        // 先看结果，再看别的：电脑睡了很久醒来时，bot 可能早就做完了。
+        // 带标记的回答后面可能又跟了别的话（例如派出去的 agent 迟到的通知），所以往前多看几条。
+        const result = firstResult(state.replies, record.nonce)
+        if (result) {
+          const text = result.text.trim() || (result.ok ? '任务已经做完，bot 没有另写说明。' : 'bot 说做不下去，但没有写原因')
+          return this.finish({ ok: result.ok, text: forIssue(text), reason: FAILED })
+        }
+        step = describeStep(state, await orca.runningWorkers(record.chatId!))
         unreadableSince = null
       } catch (error) {
+        state = null
         unreadableSince ??= Date.now()
         this.ctx.log(`任务 ${record.taskId} 读不到聊天：${describe(error)}`)
         if (Date.now() - unreadableSince > timing.chatLost) {
-          throw new RunFailure(`一直读不到 bot 的聊天，不知道做得怎么样了（${describe(error)}）`)
+          throw new RunFailure(`一直读不到 bot 的进度，不知道做得怎么样了（${describe(error)}）`)
         }
-        await this.sleep(timing.poll)
-        continue
       }
 
-      // 带标记的回答后面可能又跟了别的话（例如派出去的 agent 迟到的通知），所以往前多看几条。
-      const result = state.working ? null : firstResult(state.replies, record.nonce)
-      if (result?.ok) return this.finishDone(result.text)
-      if (result) throw new RunFailure(result.text ? forIssue(result.text) : 'bot 说做不下去，但没有写原因')
-
-      const step = describeStep(state, workers)
+      if (Date.now() - record.startedAt > timing.maxRun) {
+        await this.save({ ending: 'timeout' })
+        continue
+      }
       if (step) {
         idleSince = null
         await this.report(step)
-      } else {
+      } else if (state) {
         idleSince ??= Date.now()
         if (Date.now() - idleSince >= timing.idle) {
           if (record.asked) throw new RunFailure(noResult(state))
           try {
-            await orca.send(record.chatId!, askForResult(record.issueKey, record.nonce), record.askId)
-            await this.save({ asked: true })
+            const chatId = await orca.send(record.chatId!, askForResult(record.issueKey, record.nonce), record.askId)
+            const moved = chatId !== record.chatId
+            await this.save({ asked: true, chatId })
+            if (moved) await this.rememberChat()
             idleSince = null
           } catch (error) {
             if (!orcaTransient(error)) throw error
@@ -289,44 +330,53 @@ export class Run {
     const { record } = this
     const ending = record.ending!
     await this.save({ step: '正在让 bot 停下' })
-    try {
-      await this.retry(() => this.ctx.orca.send(record.chatId!, STOP_TEXT[ending], record.stopId, true))
-    } catch (error) {
-      if (error instanceof Stopped) throw error
-      // 聊天已经删了之类，重试也没用。
-      this.ctx.log(`任务 ${record.taskId} 的取消消息没有发出去：${describe(error)}`)
+    for (let refused = 0; ; ) {
+      try {
+        await this.retry(() => this.ctx.orca.send(record.chatId!, STOP_TEXT[ending], record.stopId, true))
+        break
+      } catch (error) {
+        if (error instanceof Stopped) throw error
+        this.ctx.log(`任务 ${record.taskId} 的取消消息没有发出去：${describe(error)}`)
+        // 聊天已经删了，重试也没用；其他说不清的错误多试几次再放弃。
+        if ((error instanceof OrcaError && CHAT_GONE.has(error.code)) || ++refused >= 10) break
+        await this.sleep(this.ctx.timing.retryMax)
+      }
     }
-    if (ending === 'timeout') return this.finishFailed(new RunFailure('超过 20 小时还没做完，已经让 bot 停下'))
+    if (ending === 'timeout') return this.finish({ ok: false, text: '超过 20 小时还没做完，已经让 bot 停下', reason: FAILED })
     if (ending === 'cancelled') await this.ctx.multica.ackCancelled(record.taskId).catch(() => {})
     await this.forget()
   }
 
   // ── 交结果 ──────────────────────────────────────────────
 
-  private async finishDone(text: string): Promise<void> {
+  private finishFailed(failure: RunFailure): Promise<void> {
+    return this.finish({ ok: false, text: failure.message, reason: failure.reason })
+  }
+
+  /** 结果定下来就先存好，交的途中重启也不会变。 */
+  private async finish(outcome: Outcome): Promise<void> {
+    await this.ctx.store.saveOutcome(this.record.taskId, outcome)
+    await this.deliverOutcome(outcome)
+  }
+
+  private async deliverOutcome({ ok, text, reason }: Outcome): Promise<void> {
+    const { multica } = this.ctx
     const { record } = this
     await this.save({ step: '正在交结果' })
-    await this.setIssueStatus('in_review')
-    const output = forIssue(text.trim() || '任务已经做完，bot 没有另写说明。')
-    await this.deliverResult(() => this.ctx.multica.complete(record.taskId, output, record.chatId!))
-  }
-
-  private async finishFailed(failure: RunFailure): Promise<void> {
-    const { record } = this
     // 会自动重试的，issue 不用改成受阻。
-    if (failure.reason !== RETRY && record.issueId) await this.setIssueStatus('blocked')
-    await this.deliverResult(() => this.ctx.multica.fail(record.taskId, failure.message, failure.reason, record.chatId))
-  }
-
-  /** 网络不通就一直重试；服务器明确拒绝（例如任务已经不在）就到此为止。 */
-  private async deliverResult(send: () => Promise<void>): Promise<void> {
+    if (ok) await this.setIssueStatus('in_review')
+    else if (reason !== RETRY && record.issueId) await this.setIssueStatus('blocked')
+    const send = () => (ok ? multica.complete(record.taskId, text, record.chatId!) : multica.fail(record.taskId, text, reason, record.chatId))
+    // 网络不通就一直重试；服务器明确拒绝（例如任务已经不在）就到此为止。
     for (;;) {
       try {
-        await this.retry(send)
+        const status = await this.retry(send)
+        // 交之前刚好被取消：bot 已经停下，不用再叫停，确认一下就行。
+        if (status === 'cancelled') await multica.ackCancelled(record.taskId).catch(() => {})
         break
       } catch (error) {
         if (!(error instanceof MulticaError)) throw error
-        this.ctx.log(`任务 ${this.record.taskId} 交结果被拒绝：${describe(error)}`)
+        this.ctx.log(`任务 ${record.taskId} 交结果被拒绝：${describe(error)}`)
         // 凭证失效时留着结果，等用户换好凭证再交。
         if (error.status !== 401 && error.status !== 403) break
         await this.sleep(this.ctx.timing.retryMax)
