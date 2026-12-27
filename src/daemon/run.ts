@@ -288,7 +288,9 @@ export class Run {
           const text = result.text.trim() || (result.ok ? '任务已经做完，bot 没有另写说明。' : 'bot 说做不下去，但没有写原因')
           return this.finish({ ok: result.ok, text: forIssue(text), reason: FAILED })
         }
-        step = describeStep(state, await orca.workers(record.chatId!))
+        const workers = await orca.workers(record.chatId!)
+        // Orca 重启打断了 bot 或它派出去的 agent，要等人点恢复：进度保持原样，不追问，不报失败，也不替人点。
+        step = state.needsResume || workers.toResume > 0 ? record.step : describeStep(state, workers)
         unreadableSince = null
       } catch (error) {
         state = null
@@ -391,9 +393,6 @@ export function describeStep(state: ChatState, workers: Workers): string | null 
   if (state.waitingFor === 'approval') return '在等人到 Orca 里批准'
   if (state.waitingFor === 'question') return '在等人到 Orca 里回答问题'
   if (state.working) return '处理中'
-  // 这时候不能去问它做完没有，更不能报失败，也不替人点恢复。
-  if (state.needsResume) return 'Orca 重启过，在等人到 Orca 里点恢复'
-  if (workers.toResume > 0) return `Orca 重启过，在等人到 Orca 里恢复 ${workers.toResume} 个 agent`
   if (workers.running > 0) return `在等 ${workers.running} 个 agent`
   if (state.background) return '在等后台任务'
   if (state.queued > 0) return state.queuePaused ? '聊天被暂停了，在等人到 Orca 里继续' : '处理中'

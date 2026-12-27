@@ -75,7 +75,7 @@ agent 上配置的说明（instructions）会发给 bot；skills、MCP、环境�
 
 - 心跳每 15 秒一次。超过 150 秒没有心跳，Multica 显示离线；离线满 3 小时，才会把正在跑的任务判为失败，可能自动重试一次。重试回到同一个聊天。
 - 每个任务都存着「任务、issue、bot、聊天」的编号。后台重启后先查任务状态：还在跑的接着等，已取消的补发取消消息。
-- Orca 重启后，被打断的 bot 和它派出去的 agent，都要等人在 Orca 里点恢复才会接着跑。后台用只读的 `agentSession.restartResumable` 认出这种情况，进度显示「在等人到 Orca 里点恢复」，这期间不追问、不报失败，也不替人点恢复。
+- Orca 重启后，被打断的 bot 和它派出去的 agent，都要等人在 Orca 里点恢复才会接着跑。后台用只读的 `agentSession.restartResumable` 认出这种情况，进度保持原样，这期间不追问、不报失败，也不替人点恢复。
 - 如果重启时任务还没交给 bot，就报失败，让 Multica 自动重试。
 - **不调用** daemon 协议里的 `recover-orphans`：它会把这个 runtime 上所有在跑的任务都判为失败，而 bot 其实还在做。
 

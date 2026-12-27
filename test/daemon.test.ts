@@ -446,8 +446,9 @@ test('Orca 重启打断了 bot：一直等人点恢复，不追问也不报失�
   const chat = onlyChat('bot-dev')
   Object.assign(chat, { working: false, needsResume: true, outcome: 'interruption' })
   env.start()
-  await until('报在等恢复', () => env.multica.task(id).reports.includes('Orca 重启过，在等人到 Orca 里点恢复'))
-  await wait(200)
+  const before = [...env.multica.task(id).reports]
+  await wait(300)
+  assert.deepEqual(env.multica.task(id).reports, before, '进度保持原样')
   assert.equal(env.multica.task(id).status, 'running')
   assert.equal(chat.inbox.length, 1)
 
@@ -467,8 +468,7 @@ test('Orca 重启打断的是派出去的 agent：等人恢复它们，不追问
   await until('已经交给 bot', () => env.multica.task(id).session)
   const chat = onlyChat('bot-dev')
   Object.assign(chat, { working: false, cutWorkers: true })
-  await until('报在等恢复', () => env.multica.task(id).reports.includes('Orca 重启过，在等人到 Orca 里恢复 2 个 agent'))
-  await wait(200)
+  await wait(300)
   assert.equal(env.multica.task(id).status, 'running')
   assert.equal(chat.inbox.length, 1)
   Object.assign(chat, { cutWorkers: false, workers: 2 })
