@@ -165,7 +165,7 @@ test('问过以后 bot 补上标记，就算完成；标记后面又跟了别的
   assert.equal(env.multica.task(id).output, '登录修好了')
 })
 
-test('跑了好几天也不算超时；任务凭证过期后照样能交结果、改 issue 状态', async () => {
+test('跑了好几天也不算超时；任务凭证过期后照样能交结果，但不拿用户的凭证改 issue', async () => {
   env = await setup()
   env.multica.addIssue('i1', '修登录')
   const id = env.multica.assign('agent-dev', 'i1')
@@ -182,7 +182,8 @@ test('跑了好几天也不算超时；任务凭证过期后照样能交结果�
   env.orca.reply(chat, `好了\n${mark(chat.inbox[0].text, 'done')}`)
   await ended(id)
   assert.equal(env.multica.task(id).output, '好了')
-  assert.equal(env.multica.issues.get('i1')!.statuses.at(-1), 'in_review')
+  assert.ok(!env.multica.issues.get('i1')!.statuses.includes('in_review'))
+  assert.equal(env.multica.issueCallsAsUser, 0)
 })
 
 test('后台重启：接着等原来的任务，不重复派，也不调用 recover-orphans', async () => {

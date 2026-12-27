@@ -11,8 +11,6 @@ export interface RunContext {
   orca: OrcaBots
   multica: Multica
   store: WorkspaceStore
-  /** Multica 里的工作区编号。 */
-  workspaceId: string
   timing: Timing
   signal: AbortSignal
   /** 「开聊天 + 发第一条」一次只做一个：Orca 会复用已打开的空聊天，同时开会拿到同一个。 */
@@ -152,12 +150,12 @@ export class Run {
     })
   }
 
-  /** issue 状态改不了（例如工作流不允许、凭证过期）不影响任务本身。 */
+  /** 只用任务凭证改，这样算 agent 改的；不能换成工作区凭证，那代表用户。改不了（例如工作流不允许、满 24 小时过期）不影响任务本身。 */
   private async setIssueStatus(status: string): Promise<void> {
     const token = await this.ctx.store.taskToken(this.record.taskId)
     if (!token) return
     try {
-      await this.retry(() => this.ctx.multica.setIssueStatus(token, this.ctx.workspaceId, this.record.issueId, status), 3)
+      await this.retry(() => this.ctx.multica.setIssueStatus(token, this.record.issueId, status), 3)
     } catch (error) {
       if (error instanceof Stopped) throw error
       this.ctx.log(`任务 ${this.record.taskId} 改 issue 状态失败：${describe(error)}`)

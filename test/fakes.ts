@@ -45,6 +45,7 @@ interface FakeTask {
 }
 
 export class FakeMultica {
+  issueCallsAsUser = 0
   token = 'fake-login-token'
   url = ''
   tasks = new Map<string, FakeTask>()
@@ -127,9 +128,9 @@ export class FakeMultica {
     const issueMatch = path.match(/^\/api\/issues\/([^/]+)(\/comments)?$/)
     if (issueMatch) {
       const owner = [...this.tasks.values()].find((t) => t.token === auth)
-      // 任务凭证过期后，只有带上工作区编号的工作区凭证还能用。
-      const byWorkspace = (auth === this.token || this.scoped.has(auth ?? '')) && req.headers['x-workspace-id']
-      if (!byWorkspace && (!owner || owner.status !== 'running' || owner.tokenExpired)) return [401, {}]
+      // 工作区凭证代表用户，插件不该拿它碰 issue。
+      if (auth === this.token || this.scoped.has(auth ?? '')) this.issueCallsAsUser++
+      if (!owner || owner.status !== 'running' || owner.tokenExpired) return [401, {}]
       const issue = this.issues.get(issueMatch[1])!
       if (issueMatch[2]) return [200, issue.comments]
       if (req.method === 'PUT') issue.statuses.push(body.status)

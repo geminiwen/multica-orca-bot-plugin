@@ -202,7 +202,6 @@ export class Daemon {
       orca: this.options.orca,
       multica: this.options.multica,
       store: this.options.store,
-      workspaceId: this.options.workspaceId,
       timing: this.timing,
       signal: this.stopper.signal,
       openingChat: this.options.openingChat,
