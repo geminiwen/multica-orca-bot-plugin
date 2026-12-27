@@ -65,7 +65,7 @@ export interface Multica {
   /** 申请一个只限这个工作区的凭证，90 天有效，后台会自动续期。 */
   createToken(workspaceId: string, name: string): Promise<string>
   agents(workspaceId: string): Promise<Agent[]>
-  /** 新建的 agent 只有本人能派活，同时只跑 1 个任务。 */
+  /** 新建的 agent 只有本人能派活；同时跑几个任务用 Multica 的默认值，用户可以在 Multica 里改。 */
   createAgent(workspaceId: string, runtimeId: string, name: string): Promise<Agent>
   register(input: { workspaceId: string; daemonId: string; version: string }): Promise<{ runtimeId: string }>
   /** false：服务器已经没有这个 runtime，要重新登记。 */
@@ -164,7 +164,7 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
     },
 
     async createAgent(workspaceId, runtimeId, name) {
-      const body = { name, runtime_id: runtimeId, permission_mode: 'private', max_concurrent_tasks: 1 }
+      const body = { name, runtime_id: runtimeId, permission_mode: 'private' }
       const result = (await request('create agent', 'POST', '/api/agents', body, options.token, workspaceId)) as Json | null
       if (typeof result?.id !== 'string') throw new MulticaError(200, 'Multica 没有返回新建的 agent')
       return agent(result)

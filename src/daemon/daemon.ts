@@ -14,7 +14,8 @@ export type DaemonState =
   /** 登录凭证失效，要用户换。 */
   | { state: 'unauthorized' }
 
-const MAX_RUNS = 10
+/** 一次请求最多领几个；没领完的下一次接着领，不限制同时跑多少。 */
+const CLAIM_BATCH = 20
 
 /** 一次只做一件事，按先后排队。 */
 export type Lock = <T>(job: () => Promise<T>) => Promise<T>
@@ -150,11 +151,10 @@ export class Daemon {
   }
 
   private async claim(): Promise<void> {
-    const max = MAX_RUNS - this.runs.size
-    if (max <= 0 || this.state.state !== 'online') return
+    if (this.state.state !== 'online') return
     let tasks: ClaimedTask[]
     try {
-      tasks = await this.options.multica.claim({ daemonId: await this.options.store.daemonId(), runtimeId: this.runtimeId, max })
+      tasks = await this.options.multica.claim({ daemonId: await this.options.store.daemonId(), runtimeId: this.runtimeId, max: CLAIM_BATCH })
     } catch (error) {
       this.failed(error)
       return

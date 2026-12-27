@@ -485,3 +485,14 @@ test('Orca 重启打断的是派出去的 agent：等人恢复它们，不追问
   Object.assign(chat, { cutWorkers: false, workers: 2 })
   await until('恢复后接着等', () => env.multica.task(id).reports.includes('在等 2 个 agent'))
 })
+
+test('同时派很多任务：全部都开始，不排队等前面的做完', async () => {
+  env = await setup()
+  const ids = Array.from({ length: 25 }, (_, i) => {
+    env.multica.addIssue(`i${i}`, `活 ${i}`)
+    return env.multica.assign('agent-dev', `i${i}`)
+  })
+  env.start()
+  await until('全部交给 bot', () => ids.every((id) => env.multica.task(id).session))
+  assert.equal(new Set(ids.map((id) => env.multica.task(id).session)).size, 25)
+})
