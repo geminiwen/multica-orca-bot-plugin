@@ -230,7 +230,7 @@ test('首次使用只呈现聚焦登录页，不出现三个空分区；手动�
     }
   })
 
-  // 未登录时不应该出现空的工作区列表、Agent 与 Bot 或正在运行分区
+  // 未登录时不应该出现空的工作区列表、Agent 或正在运行分区
   assert.equal(panel.root.find((n) => n.tagName === 'H2'), null)
   assert.ok(panel.root.find((n) => n.getAttribute('data-action') === 'login-local'))
 

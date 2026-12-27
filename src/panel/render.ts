@@ -781,7 +781,7 @@ function makeBindingsSection(
   const hasBindings = view.bindings.length > 0
 
   const section = el(doc, 'section', 'section')
-  section.setAttribute('aria-label', 'Agent 与 Bot')
+  section.setAttribute('aria-label', 'Agent')
 
   const addToggle =
     canAdd && hasBindings
@@ -796,7 +796,7 @@ function makeBindingsSection(
       : undefined
 
   section.appendChild(
-    makeSectionHead(doc, 'Agent 与 Bot', {
+    makeSectionHead(doc, 'Agent', {
       count: hasBindings ? view.bindings.length : undefined,
       action: addToggle
     })
@@ -809,7 +809,7 @@ function makeBindingsSection(
   if (hasBindings) {
     const card = el(doc, 'div', 'card')
     const list = el(doc, 'ul', 'list')
-    list.setAttribute('aria-label', 'Agent 与 Bot')
+    list.setAttribute('aria-label', 'Agent')
     for (const b of view.bindings) {
       list.appendChild(makeBindingRow(doc, b, controller, working, workspaceLabel(view, b.workspaceId, b.workspaceName)))
     }
