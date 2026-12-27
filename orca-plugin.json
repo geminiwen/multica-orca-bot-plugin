@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 2,
+  "id": "multica-bot",
+  "name": "Multica Bot",
+  "version": "0.1.0",
+  "description": "Hand Multica issues to Orca bots: each Multica agent wakes its own bot, and the bot's answer goes back to the issue.",
+  "author": { "name": "geminiwen" },
+  "engines": { "orca": ">=1.4.324" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      { "id": "multica-bot", "title": "Multica Bot", "icon": "bot", "entry": "src/panel.tsx", "ui": "components" }
+    ],
+    "statusBarItems": [
+      { "id": "multica-bot", "text": "Multica", "icon": "bot", "tooltip": "Multica Bot" }
+    ]
+  },
+  "capabilities": [{ "kind": "storage:own" }, { "kind": "secrets:own" }]
+}
