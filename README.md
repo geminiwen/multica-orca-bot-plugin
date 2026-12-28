@@ -13,7 +13,7 @@ Orca 插件：把 Multica 的 agent 对应到 Orca bot。插件自己就是 Mult
 3. 连接一个或多个工作区，再添加对应关系：选工作区、agent 和 bot。
 4. 在 Multica 里把 issue 派给这个 agent。
 
-只处理 issue 的指派和评论。
+处理 issue 的指派、评论和唤醒（例如子 issue 都交付后叫醒父 issue 的 agent）。
 
 ## 开发
 

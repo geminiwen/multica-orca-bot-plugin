@@ -49,7 +49,7 @@ export class FakeMultica {
   token = 'fake-login-token'
   url = ''
   tasks = new Map<string, FakeTask>()
-  issues = new Map<string, Json & { statuses: string[]; comments: Json[] }>()
+  issues = new Map<string, Json & { parent?: string; statuses: string[]; comments: Json[] }>()
   /** 所有请求的路径，用来确认没有调用不该调用的接口。 */
   paths: string[] = []
   /** 接下来这么多次请求返回 503。 */
@@ -125,13 +125,18 @@ export class FakeMultica {
     }
     const auth = req.headers.authorization?.replace('Bearer ', '')
 
-    const issueMatch = path.match(/^\/api\/issues\/([^/]+)(\/comments)?$/)
+    const issueMatch = path.match(/^\/api\/issues\/([^/]+)(\/comments|\/children)?$/)
     if (issueMatch) {
       const owner = [...this.tasks.values()].find((t) => t.token === auth)
       // 工作区凭证代表用户，插件不该拿它碰 issue。
       if (auth === this.token || this.scoped.has(auth ?? '')) this.issueCallsAsUser++
       if (!owner || owner.status !== 'running' || owner.tokenExpired) return [401, {}]
-      const issue = this.issues.get(issueMatch[1])!
+      const issue = this.issues.get(issueMatch[1])
+      if (!issue) return [404, {}]
+      if (issueMatch[2] === '/children') {
+        const children = [...this.issues.values()].filter((i) => i.parent === issue.id)
+        return [200, { issues: children.map((i) => ({ id: i.id, identifier: i.identifier, title: i.title, status: i.statuses.at(-1) ?? 'todo' })) }]
+      }
       if (issueMatch[2]) return [200, issue.comments]
       if (req.method === 'PUT') issue.statuses.push(body.status)
       return [200, { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description }]

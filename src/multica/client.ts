@@ -32,13 +32,24 @@ export interface ClaimedTask {
   doc_id?: string
   autopilot_run_id?: string
   quick_create_prompt?: string
+  /** 被 Multica 的规则叫醒，例如子 issue 都交付了；说明在 handoff_note 里。 */
   wakeup_id?: string
+  handoff_note?: string
+  /** 这个 issue 是子 issue 时，它的父 issue。 */
+  parent_issue?: { id: string; identifier?: string; title?: string }
 }
 
 export interface Issue {
   identifier: string
   title: string
   description: string | null
+}
+
+export interface ChildIssue {
+  id: string
+  identifier: string
+  title: string
+  status: string
 }
 
 export interface Comment {
@@ -85,6 +96,7 @@ export interface Multica {
   /** 下面三个用任务自带的凭证，在 Multica 里算 agent 做的。 */
   issue(taskToken: string, issueId: string): Promise<Issue>
   comments(taskToken: string, issueId: string, recent: number): Promise<Comment[]>
+  children(taskToken: string, issueId: string): Promise<ChildIssue[]>
   setIssueStatus(taskToken: string, issueId: string, status: string): Promise<void>
 }
 
@@ -268,6 +280,17 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
         .filter((c: Json) => typeof c?.content === 'string' && c.content.trim() && !c.deleted_at)
         .map((c: Json) => ({ id: String(c.id), author_type: String(c.author_type), content: c.content, created_at: String(c.created_at) }))
         .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+    },
+
+    async children(taskToken, issueId) {
+      const result = (await request('children', 'GET', `${issuePath(issueId)}/children`, undefined, taskToken)) as Json | null
+      if (!Array.isArray(result?.issues)) return []
+      return result.issues.map((i: Json) => ({
+        id: String(i.id),
+        identifier: String(i.identifier ?? ''),
+        title: String(i.title ?? ''),
+        status: String(i.status_name || i.status)
+      }))
     },
 
     async setIssueStatus(taskToken, issueId, status) {

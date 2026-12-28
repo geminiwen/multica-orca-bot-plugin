@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { MulticaError, type ClaimedTask, type Multica } from '../multica/client.ts'
 import type { ChatState, Workers, OrcaBots } from '../orca/bots.ts'
 import { OrcaError } from '../orca/socket.ts'
-import { askForResult, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT } from './brief.ts'
+import { askForResult, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT, wakeUp, type ChildResult, type IssueText } from './brief.ts'
 import type { Outcome, RunRecord, WorkspaceStore } from './store.ts'
 import { pause, type Timing } from './timing.ts'
 
@@ -172,8 +172,8 @@ export class Run {
   private async deliver(task: ClaimedTask): Promise<void> {
     const { store, orca } = this.ctx
     const { record } = this
-    if (!task.issue_id || task.chat_session_id || task.doc_id || task.autopilot_run_id || task.quick_create_prompt || task.wakeup_id) {
-      throw new RunFailure('Orca bot 目前只处理 issue 的指派和评论，不支持这种任务')
+    if (!task.issue_id || task.chat_session_id || task.doc_id || task.autopilot_run_id || task.quick_create_prompt) {
+      throw new RunFailure('Orca bot 目前只处理 issue，不支持这种任务')
     }
 
     const binding = (await store.bindings()).find((b) => b.agentId === record.agentId)
@@ -195,7 +195,12 @@ export class Run {
 
     let sent = false
     if (link) {
-      const text = task.trigger_comment_content ? followUp({ task, issueKey: record.issueKey, nonce: record.nonce }) : await this.brief(token, task)
+      const { issueKey, nonce } = record
+      const text = task.wakeup_id
+        ? wakeUp({ task, issueKey, children: await this.children(token, task), nonce })
+        : task.trigger_comment_content
+          ? followUp({ task, issueKey, nonce })
+          : await this.brief(token, task)
       try {
         await this.handOver(link.chatId, text)
         sent = true
@@ -249,9 +254,45 @@ export class Run {
   }
 
   private async brief(token: string, task: ClaimedTask): Promise<string> {
-    const issue = await this.retry(() => this.ctx.multica.issue(token, this.record.issueId), 5)
-    const comments = await this.retry(() => this.ctx.multica.comments(token, this.record.issueId, 20), 5)
-    return fullBrief({ task, issue, comments, nonce: this.record.nonce })
+    const own = await this.issueText(token, this.record.issueId)
+    const { parent_issue: above } = task
+    const parent = above?.id
+      ? await this.extra(() => this.issueText(token, above.id), {
+          issue: { identifier: above.identifier ?? '', title: above.title ?? '', description: null },
+          comments: []
+        })
+      : null
+    return fullBrief({ task, ...own, parent, children: await this.children(token, task), nonce: this.record.nonce })
+  }
+
+  private async issueText(token: string, issueId: string): Promise<IssueText> {
+    const issue = await this.retry(() => this.ctx.multica.issue(token, issueId), 5)
+    const comments = await this.retry(() => this.ctx.multica.comments(token, issueId, 20), 5)
+    return { issue, comments }
+  }
+
+  /** 被叫醒时才需要：子 issue 的状态，和 agent 最后写的回答。 */
+  private async children(token: string, task: ClaimedTask): Promise<ChildResult[]> {
+    if (!task.wakeup_id) return []
+    const { multica } = this.ctx
+    const list = await this.extra(() => this.retry(() => multica.children(token, this.record.issueId), 5), [])
+    const results: ChildResult[] = []
+    for (const child of list) {
+      const comments = await this.extra(() => this.retry(() => multica.comments(token, child.id, 20), 5), [])
+      results.push({ ...child, answer: comments.findLast((c) => c.author_type === 'agent')?.content ?? null })
+    }
+    return results
+  }
+
+  /** 父子 issue 只是补充信息，读不到（例如没有权限）不影响任务。 */
+  private async extra<T>(job: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await job()
+    } catch (error) {
+      if (!(error instanceof MulticaError)) throw error
+      this.ctx.log(`任务 ${this.record.taskId} 读父子 issue 失败：${describe(error)}`)
+      return fallback
+    }
   }
 
   // ── 等结果 ──────────────────────────────────────────────

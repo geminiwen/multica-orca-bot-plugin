@@ -496,3 +496,48 @@ test('同时派很多任务：全部都开始，不排队等前面的做完', as
   await until('全部交给 bot', () => ids.every((id) => env.multica.task(id).session))
   assert.equal(new Set(ids.map((id) => env.multica.task(id).session)).size, 25)
 })
+
+test('子 issue：把父 issue 的说明和评论作为背景发给 bot；读不到父 issue 也照常做', async () => {
+  env = await setup()
+  env.multica.addIssue('p1', '改版首页', '父级说明')
+  env.multica.issues.get('p1')!.comments.push({ id: 'c1', author_type: 'member', content: '用蓝色', created_at: '2026-12-28T01:00:00Z' })
+  env.multica.addIssue('s1', '改按钮')
+  env.multica.addIssue('s2', '改标题')
+  const a = env.multica.assign('agent-dev', 's1', { parent_issue: { id: 'p1', identifier: 'FAKE-1', title: '改版首页' } })
+  env.start()
+  await until('已经交给 bot', () => env.multica.task(a).session)
+  const text = env.orca.chats.get(env.multica.task(a).session!)!.inbox[0].text
+  for (const part of ['改按钮', 'FAKE-1 改版首页', '父级说明', '用蓝色', '只作背景']) assert.ok(text.includes(part), part)
+
+  const b = env.multica.assign('agent-dev', 's2', { parent_issue: { id: 'hidden', identifier: 'FAKE-9', title: '看不到的' } })
+  await until('也交给了 bot', () => env.multica.task(b).session)
+  assert.ok(env.orca.chats.get(env.multica.task(b).session!)!.inbox[0].text.includes('FAKE-9 看不到的'))
+})
+
+test('子 issue 都交付后父 issue 被叫醒：回到原来的聊天，带上各个子 issue 的状态和最后的回答', async () => {
+  env = await setup()
+  env.multica.addIssue('p1', '改版首页')
+  const first = env.multica.assign('agent-dev', 'p1')
+  env.start()
+  await until('已经交给 bot', () => env.multica.task(first).session)
+  const chat = onlyChat('bot-dev')
+  env.orca.reply(chat, `拆好了\n${mark(chat.inbox[0].text, 'done')}`)
+  await ended(first)
+
+  for (const [id, title, answer] of [['s1', '改按钮', '按钮改好了'], ['s2', '改标题', '']]) {
+    env.multica.addIssue(id, title)
+    const child = env.multica.issues.get(id)!
+    child.parent = 'p1'
+    child.statuses.push('in_review')
+    if (answer) child.comments.push({ id: `${id}-a`, author_type: 'agent', content: answer, created_at: '2026-12-28T01:00:00Z' }, { id: `${id}-m`, author_type: 'member', content: '看到了', created_at: '2026-12-28T02:00:00Z' })
+  }
+  const woken = env.multica.assign('agent-dev', 'p1', { wakeup_id: 'w', wakeup_system_rule: 'child_done', handoff_note: 'All sub-issues were delivered.' })
+  await until('回到原来的聊天', () => chat.inbox.length === 2)
+  const text = chat.inbox[1].text
+  for (const part of ['All sub-issues were delivered.', '改按钮（状态：in_review）', '按钮改好了', '改标题', '还没有写过回答']) assert.ok(text.includes(part), part)
+  assert.ok(!text.includes('看到了'))
+  env.orca.reply(chat, `都汇总好了\n${mark(text, 'done')}`)
+  await ended(woken)
+  assert.equal(env.multica.task(woken).output, '都汇总好了')
+  assert.ok(!env.multica.issues.get('p1')!.statuses.includes('blocked'))
+})

@@ -51,7 +51,13 @@ Orca 退出时后台也会停，这时 bot 本来也不能工作。
 5. bot 说做完了，后台把最后的回答交给 Multica，由 Multica 贴成评论。
 6. issue 状态由后台改：开始改为处理中，做完改为待检查，失败改为受阻。用的是任务自带的凭证，所以 Multica 里显示是 agent 改的。
 
-只处理 issue 的指派和评论。Multica 的聊天、文档讨论、autopilot、快速建 issue 和定时唤醒，会直接失败并说明不支持。
+处理 issue 的指派、评论和唤醒。Multica 的聊天、文档讨论、autopilot 和快速建 issue，会直接失败并说明不支持。
+
+父子 issue（用户 2026-12-28 同意）：
+
+- 每个子 issue 各开各的聊天。做子 issue 时，把父 issue 的说明和评论作为背景发给 bot。
+- 子 issue 交付后，Multica 会叫醒父 issue 的 agent：回到父 issue 原来的聊天，附上唤醒说明、各个子 issue 的状态和 agent 最后的回答。
+- 这些都用任务凭证读，读不到就跳过，不影响任务。bot 不能直接改子 issue，要改的写在回答里由人操作。
 
 agent 上配置的说明（instructions）会发给 bot；skills、MCP、环境变量和模型不生效，这些以 bot 在 Orca 里的设置为准。
 

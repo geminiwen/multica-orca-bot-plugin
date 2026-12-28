@@ -1,5 +1,5 @@
 // 发给 bot 的话，以及从 bot 的回答里认出「做完了」和「做不下去」。
-import type { ClaimedTask, Comment, Issue } from '../multica/client.ts'
+import type { ChildIssue, ClaimedTask, Comment, Issue } from '../multica/client.ts'
 
 const MAX_DESCRIPTION = 50_000
 const MAX_COMMENT = 8_000
@@ -32,22 +32,60 @@ ${failedMark(nonce)}
 
 const who = (type: string): string => (type === 'agent' ? 'agent' : type === 'member' ? '成员' : type)
 
-/** 新聊天，或者同一个 issue 重新指派：把 issue 完整说一遍。 */
-export function fullBrief(input: { task: ClaimedTask; issue: Issue; comments: Comment[]; nonce: string }): string {
-  const { task, issue, comments, nonce } = input
-  const parts = [`${heading(nonce)}\n\nMultica 派来一个任务：${issue.identifier} ${issue.title}`.trim()]
-  const instructions = task.agent?.instructions?.trim()
-  if (instructions) parts.push(`## 对你的要求（agent「${task.agent?.name ?? ''}」的设置）\n\n${instructions}`)
+/** 一个 issue 和它的评论。 */
+export interface IssueText {
+  issue: Issue
+  comments: Comment[]
+}
+
+export interface ChildResult extends ChildIssue {
+  /** agent 最后写的回答。 */
+  answer: string | null
+}
+
+const describeIssue = (issue: Issue): string => {
   const description = issue.description?.trim()
-  parts.push(`## issue 说明\n\n${description ? cut(description, MAX_DESCRIPTION, '\n（后面太长，省略了）') : '（没有写说明）'}`)
-  const earlier = comments.filter((c) => c.id !== task.trigger_comment_id)
-  if (earlier.length > 0) {
+  return description ? cut(description, MAX_DESCRIPTION, '\n（后面太长，省略了）') : '（没有写说明）'
+}
+
+const listComments = (comments: Comment[]): string =>
+  comments.map((c) => `【${who(c.author_type)}，${c.created_at}】\n${cut(c.content, MAX_COMMENT, '\n（后面太长，省略了）')}`).join('\n\n')
+
+/** 子 issue 的背景。 */
+function parentSection({ issue, comments }: IssueText): string {
+  const talk = comments.length > 0 ? `\n\n父 issue 的评论（从早到晚）：\n\n${listComments(comments)}` : ''
+  return `## 父 issue（只作背景）\n\n这个 issue 是 ${`${issue.identifier} ${issue.title}`.trim()} 的子 issue。你要做的只是上面子 issue 里写的事；如果两边有冲突，在回答里说明。\n\n${describeIssue(issue)}${talk}`
+}
+
+function wakeSection(task: ClaimedTask, children: ChildResult[]): string {
+  const parts = [`## Multica 为什么叫醒你\n\n${cut(task.handoff_note?.trim() || '（没有写原因）', MAX_DESCRIPTION, '\n（后面太长，省略了）')}`]
+  if (children.length > 0) {
     parts.push(
-      `## 之前的评论（从早到晚）\n\n${earlier
-        .map((c) => `【${who(c.author_type)}，${c.created_at}】\n${cut(c.content, MAX_COMMENT, '\n（后面太长，省略了）')}`)
+      `## 子 issue 现在的情况\n\n${children
+        .map((c) => `### ${`${c.identifier} ${c.title}`.trim()}（状态：${c.status}）\n\n${c.answer ? cut(c.answer, MAX_COMMENT, '\n（后面太长，省略了）') : '（agent 还没有写过回答）'}`)
         .join('\n\n')}`
     )
   }
+  parts.push('你不能直接改子 issue。需要退回重做、开始下一阶段或新建子 issue 时，在回答里写清楚，由人来操作。')
+  return parts.join('\n\n')
+}
+
+/** 老聊天里被叫醒：issue 说过了，只说为什么叫醒。 */
+export function wakeUp(input: { task: ClaimedTask; issueKey: string; children: ChildResult[]; nonce: string }): string {
+  return [`${heading(input.nonce)}\n\nMultica 叫醒你，请继续处理 ${input.issueKey}。`, wakeSection(input.task, input.children), rules(input.nonce)].join('\n\n')
+}
+
+/** 新聊天，或者同一个 issue 重新指派：把 issue 完整说一遍。 */
+export function fullBrief(input: IssueText & { task: ClaimedTask; parent: IssueText | null; children: ChildResult[]; nonce: string }): string {
+  const { task, issue, comments, parent, children, nonce } = input
+  const parts = [`${heading(nonce)}\n\nMultica 派来一个任务：${issue.identifier} ${issue.title}`.trim()]
+  const instructions = task.agent?.instructions?.trim()
+  if (instructions) parts.push(`## 对你的要求（agent「${task.agent?.name ?? ''}」的设置）\n\n${instructions}`)
+  parts.push(`## issue 说明\n\n${describeIssue(issue)}`)
+  const earlier = comments.filter((c) => c.id !== task.trigger_comment_id)
+  if (earlier.length > 0) parts.push(`## 之前的评论（从早到晚）\n\n${listComments(earlier)}`)
+  if (parent) parts.push(parentSection(parent))
+  if (task.wakeup_id) parts.push(wakeSection(task, children))
   if (task.trigger_comment_content) parts.push(newComment(task))
   parts.push(rules(nonce))
   return parts.join('\n\n')
