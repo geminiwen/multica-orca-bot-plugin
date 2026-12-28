@@ -78,8 +78,10 @@ export class FakeMultica {
     await new Promise((resolve) => this.server.close(resolve))
   }
 
+  members = [{ user_id: 'user-1', name: '小王', email: 'wang@example.com' }]
+
   addIssue(id: string, title: string, description = '说明'): void {
-    this.issues.set(id, { id, identifier: `FAKE-${this.issues.size + 1}`, title, description, statuses: [], comments: [] })
+    this.issues.set(id, { id, identifier: `FAKE-${this.issues.size + 1}`, title, description, creator_type: 'member', creator_id: 'user-1', statuses: [], comments: [] })
   }
 
   /** 派一个任务；带 comment 就是评论触发的。 */
@@ -95,6 +97,7 @@ export class FakeMultica {
       claim: {
         id,
         agent_id: agentId,
+        workspace_id: workspaceId,
         dispatched_at: '2026-12-28T01:02:03.123456Z',
         auth_token: token,
         agent: { name: agentId, instructions: `我是 ${agentId}` },
@@ -139,7 +142,14 @@ export class FakeMultica {
       }
       if (issueMatch[2]) return [200, issue.comments]
       if (req.method === 'PUT') issue.statuses.push(body.status)
-      return [200, { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description }]
+      return [200, { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description, creator_type: issue.creator_type, creator_id: issue.creator_id, requester_id: issue.requester_id ?? null }]
+    }
+
+    const running = [...this.tasks.values()].find((t) => t.token === auth && t.status === 'running')
+    if (running && path === `/api/workspaces/${running.workspaceId}/members`) return [200, this.members]
+    if (running && path.startsWith('/api/agents/')) {
+      const agent = this.agents.find((a) => a.id === path.split('/').at(-1) && a.workspace === req.headers['x-workspace-id'])
+      return agent ? [200, agent] : [403, {}]
     }
 
     const only = this.scoped.get(auth ?? '')

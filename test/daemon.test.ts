@@ -497,6 +497,24 @@ test('同时派很多任务：全部都开始，不排队等前面的做完', as
   assert.equal(new Set(ids.map((id) => env.multica.task(id).session)).size, 25)
 })
 
+test('告诉 bot issue 是谁创建的；名字读不到也照常做', async () => {
+  env = await setup()
+  env.multica.agents.push({ id: 'agent-pm', name: '产品助手', runtime_id: 'r', workspace: 'workspace-1' })
+  env.multica.addIssue('i1', '成员建的')
+  env.multica.addIssue('i2', 'agent 建的')
+  Object.assign(env.multica.issues.get('i2')!, { creator_type: 'agent', creator_id: 'agent-pm', requester_id: 'user-1' })
+  env.multica.addIssue('i3', '看不到的 agent 建的')
+  Object.assign(env.multica.issues.get('i3')!, { creator_type: 'agent', creator_id: 'hidden' })
+  const ids = ['i1', 'i2', 'i3'].map((i) => env.multica.assign('agent-dev', i))
+  env.start()
+  await until('都交给 bot', () => ids.every((id) => env.multica.task(id).session))
+  const texts = ids.map((id) => env.orca.chats.get(env.multica.task(id).session!)!.inbox[0].text)
+  assert.ok(texts[0].includes('创建人：小王（成员）\n'))
+  assert.ok(texts[1].includes('创建人：产品助手（agent），替 小王 创建\n'))
+  assert.ok(texts[2].includes('创建人：agent\n'))
+  assert.ok(texts.every((t) => !t.includes('@example.com')), '邮箱不发给 bot')
+})
+
 test('子 issue：把父 issue 的说明和评论作为背景发给 bot；读不到父 issue 也照常做', async () => {
   env = await setup()
   env.multica.addIssue('p1', '改版首页', '父级说明')

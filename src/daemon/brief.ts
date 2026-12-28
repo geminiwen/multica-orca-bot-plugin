@@ -32,6 +32,12 @@ ${failedMark(nonce)}
 
 const who = (type: string): string => (type === 'agent' ? 'agent' : type === 'member' ? '成员' : type)
 
+/** 名字读不到时至少说明是成员还是 agent。 */
+export function describeCreator(type: string, name: string, onBehalfOf: string): string {
+  const kind = who(type) || '不清楚'
+  return `${name ? `${name}（${kind}）` : kind}${onBehalfOf ? `，替 ${onBehalfOf} 创建` : ''}`
+}
+
 /** 一个 issue 和它的评论。 */
 export interface IssueText {
   issue: Issue
@@ -76,12 +82,12 @@ export function wakeUp(input: { task: ClaimedTask; issueKey: string; children: C
 }
 
 /** 新聊天，或者同一个 issue 重新指派：把 issue 完整说一遍。 */
-export function fullBrief(input: IssueText & { task: ClaimedTask; parent: IssueText | null; children: ChildResult[]; nonce: string }): string {
-  const { task, issue, comments, parent, children, nonce } = input
+export function fullBrief(input: IssueText & { task: ClaimedTask; creator: string; parent: IssueText | null; children: ChildResult[]; nonce: string }): string {
+  const { task, issue, creator, comments, parent, children, nonce } = input
   const parts = [`${heading(nonce)}\n\nMultica 派来一个任务：${issue.identifier} ${issue.title}`.trim()]
   const instructions = task.agent?.instructions?.trim()
   if (instructions) parts.push(`## 对你的要求（agent「${task.agent?.name ?? ''}」的设置）\n\n${instructions}`)
-  parts.push(`## issue 说明\n\n${describeIssue(issue)}`)
+  parts.push(`## issue 说明\n\n创建人：${creator}\n\n${describeIssue(issue)}`)
   const earlier = comments.filter((c) => c.id !== task.trigger_comment_id)
   if (earlier.length > 0) parts.push(`## 之前的评论（从早到晚）\n\n${listComments(earlier)}`)
   if (parent) parts.push(parentSection(parent))

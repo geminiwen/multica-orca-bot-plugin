@@ -1,9 +1,9 @@
 // 一个任务从领到手到交结果的全过程。
 import { randomUUID } from 'node:crypto'
-import { MulticaError, type ClaimedTask, type Multica } from '../multica/client.ts'
+import { MulticaError, type ClaimedTask, type Issue, type Multica } from '../multica/client.ts'
 import type { ChatState, Workers, OrcaBots } from '../orca/bots.ts'
 import { OrcaError } from '../orca/socket.ts'
-import { askForResult, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT, wakeUp, type ChildResult, type IssueText } from './brief.ts'
+import { askForResult, describeCreator, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT, wakeUp, type ChildResult, type IssueText } from './brief.ts'
 import type { Outcome, RunRecord, WorkspaceStore } from './store.ts'
 import { pause, type Timing } from './timing.ts'
 
@@ -258,11 +258,21 @@ export class Run {
     const { parent_issue: above } = task
     const parent = above?.id
       ? await this.extra(() => this.issueText(token, above.id), {
-          issue: { identifier: above.identifier ?? '', title: above.title ?? '', description: null },
+          issue: { identifier: above.identifier ?? '', title: above.title ?? '', description: null, creator: { type: '', id: '' }, requesterId: null },
           comments: []
         })
       : null
-    return fullBrief({ task, ...own, parent, children: await this.children(token, task), nonce: this.record.nonce })
+    return fullBrief({ task, ...own, creator: await this.creator(token, task, own.issue), parent, children: await this.children(token, task), nonce: this.record.nonce })
+  }
+
+  private async creator(token: string, task: ClaimedTask, { creator, requesterId }: Issue): Promise<string> {
+    const { multica } = this.ctx
+    const byAgent = creator.type === 'agent'
+    const members = !byAgent || requesterId ? await this.extra(() => this.retry(() => multica.memberNames(token, task.workspace_id), 5), new Map<string, string>()) : null
+    const name = byAgent
+      ? await this.extra(() => this.retry(() => multica.agentName(token, task.workspace_id, creator.id), 5), '')
+      : members?.get(creator.id)
+    return describeCreator(creator.type, name ?? '', (byAgent && requesterId && members?.get(requesterId)) || '')
   }
 
   private async issueText(token: string, issueId: string): Promise<IssueText> {
@@ -284,13 +294,13 @@ export class Run {
     return results
   }
 
-  /** 父子 issue 只是补充信息，读不到（例如没有权限）不影响任务。 */
+  /** 父子 issue 和创建人只是补充信息，读不到（例如没有权限）不影响任务。 */
   private async extra<T>(job: () => Promise<T>, fallback: T): Promise<T> {
     try {
       return await job()
     } catch (error) {
       if (!(error instanceof MulticaError)) throw error
-      this.ctx.log(`任务 ${this.record.taskId} 读父子 issue 失败：${describe(error)}`)
+      this.ctx.log(`任务 ${this.record.taskId} 读补充信息失败：${describe(error)}`)
       return fallback
     }
   }

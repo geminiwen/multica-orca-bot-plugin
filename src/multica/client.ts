@@ -20,6 +20,7 @@ export interface ClaimedTask {
   id: string
   agent_id: string
   runtime_id: string
+  workspace_id: string
   dispatched_at: string
   auth_token: string
   agent?: { name?: string; instructions?: string }
@@ -43,6 +44,9 @@ export interface Issue {
   identifier: string
   title: string
   description: string | null
+  creator: { type: string; id: string }
+  /** agent 替谁创建的；不是 agent 创建的，或者 Multica 不知道，就是 null。 */
+  requesterId: string | null
 }
 
 export interface ChildIssue {
@@ -93,10 +97,13 @@ export interface Multica {
   fail(taskId: string, error: string, reason: string, sessionId: string | null): Promise<string>
   ackCancelled(taskId: string): Promise<void>
   renewToken(): Promise<void>
-  /** 下面三个用任务自带的凭证，在 Multica 里算 agent 做的。 */
+  /** 下面几个用任务自带的凭证，在 Multica 里算 agent 做的。 */
   issue(taskToken: string, issueId: string): Promise<Issue>
   comments(taskToken: string, issueId: string, recent: number): Promise<Comment[]>
   children(taskToken: string, issueId: string): Promise<ChildIssue[]>
+  /** 用户编号 → 名字。 */
+  memberNames(taskToken: string, workspaceId: string): Promise<Map<string, string>>
+  agentName(taskToken: string, workspaceId: string, agentId: string): Promise<string>
   setIssueStatus(taskToken: string, issueId: string, status: string): Promise<void>
 }
 
@@ -269,7 +276,9 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
       return {
         identifier: typeof result.identifier === 'string' ? result.identifier : '',
         title: result.title,
-        description: typeof result.description === 'string' ? result.description : null
+        description: typeof result.description === 'string' ? result.description : null,
+        creator: { type: String(result.creator_type ?? ''), id: String(result.creator_id ?? '') },
+        requesterId: typeof result.requester_id === 'string' ? result.requester_id : null
       }
     },
 
@@ -291,6 +300,16 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
         title: String(i.title ?? ''),
         status: String(i.status_name || i.status)
       }))
+    },
+
+    async memberNames(taskToken, workspaceId) {
+      const result = await request('members', 'GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/members`, undefined, taskToken)
+      return new Map(Array.isArray(result) ? result.map((m: Json) => [String(m.user_id), String(m.name ?? '')]) : [])
+    },
+
+    async agentName(taskToken, workspaceId, agentId) {
+      const result = (await request('agent', 'GET', `/api/agents/${encodeURIComponent(agentId)}`, undefined, taskToken, workspaceId)) as Json | null
+      return String(result?.name ?? '')
     },
 
     async setIssueStatus(taskToken, issueId, status) {
