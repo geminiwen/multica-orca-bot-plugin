@@ -59,7 +59,7 @@ Orca 退出时后台也会停，这时 bot 本来也不能工作。
 - 子 issue 交付后，Multica 会叫醒父 issue 的 agent：回到父 issue 原来的聊天，附上唤醒说明、各个子 issue 的状态和 agent 最后的回答。
 - 这些都用任务凭证读，读不到就跳过，不影响任务。bot 不能直接改子 issue，要改的写在回答里由人操作。
 
-发给 bot 的内容会写明 issue 的创建人（只有名字，没有邮箱）；agent 创建的，还会写明是替谁创建的。
+发给 bot 的内容会写明 issue 的创建人和每条评论是谁写的（只有名字，没有邮箱）；agent 创建的，还会写明是替谁创建的。
 
 agent 上配置的说明（instructions）会发给 bot；skills、MCP、环境变量和模型不生效，这些以 bot 在 Orca 里的设置为准。
 

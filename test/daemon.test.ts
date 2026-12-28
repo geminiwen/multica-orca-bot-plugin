@@ -515,6 +515,30 @@ test('告诉 bot issue 是谁创建的；名字读不到也照常做', async () 
   assert.ok(texts.every((t) => !t.includes('@example.com')), '邮箱不发给 bot')
 })
 
+test('之前的评论写明是谁说的，父 issue 的评论也一样；同一个人只查一次', async () => {
+  env = await setup()
+  env.multica.members.push({ user_id: 'user-2', name: '小李', email: 'li@example.com' })
+  env.multica.agents.push({ id: 'agent-pm', name: '产品助手', runtime_id: 'r', workspace: 'workspace-1' })
+  const say = (issue: string, n: number, author_type: string, author_id: string, content: string) =>
+    env.multica.issues.get(issue)!.comments.push({ id: `${issue}-${n}`, author_type, author_id, content, created_at: `2026-12-28T0${n}:00:00Z` })
+  env.multica.addIssue('p1', '改版首页')
+  say('p1', 1, 'member', 'user-2', '用蓝色')
+  env.multica.addIssue('s1', '改按钮')
+  say('s1', 1, 'member', 'user-1', '改大一点')
+  say('s1', 2, 'agent', 'agent-pm', '收到')
+  say('s1', 3, 'agent', 'agent-pm', '补充一点')
+  say('s1', 4, 'member', 'gone', '已经离开的人说的')
+  const id = env.multica.assign('agent-dev', 's1', { parent_issue: { id: 'p1' } })
+  env.start()
+  await until('已经交给 bot', () => env.multica.task(id).session)
+  const text = env.orca.chats.get(env.multica.task(id).session!)!.inbox[0].text
+  for (const part of ['【小李（成员），2026-12-28T01:00:00Z】\n用蓝色', '【小王（成员），2026-12-28T01:00:00Z】\n改大一点', '【产品助手（agent），2026-12-28T02:00:00Z】\n收到', '【成员，2026-12-28T04:00:00Z】\n已经离开的人说的']) {
+    assert.ok(text.includes(part), part)
+  }
+  assert.equal(env.multica.paths.filter((p) => p === 'GET /api/agents/agent-pm').length, 1)
+  assert.equal(env.multica.paths.filter((p) => p.endsWith('/members')).length, 1)
+})
+
 test('子 issue：把父 issue 的说明和评论作为背景发给 bot；读不到父 issue 也照常做', async () => {
   env = await setup()
   env.multica.addIssue('p1', '改版首页', '父级说明')

@@ -59,6 +59,7 @@ export interface ChildIssue {
 export interface Comment {
   id: string
   author_type: string
+  author_id: string
   content: string
   created_at: string
 }
@@ -287,7 +288,7 @@ export function createMultica(options: { serverUrl: string; token: string; timeo
       if (!Array.isArray(result)) return []
       return result
         .filter((c: Json) => typeof c?.content === 'string' && c.content.trim() && !c.deleted_at)
-        .map((c: Json) => ({ id: String(c.id), author_type: String(c.author_type), content: c.content, created_at: String(c.created_at) }))
+        .map((c: Json) => ({ id: String(c.id), author_type: String(c.author_type), author_id: String(c.author_id ?? ''), content: c.content, created_at: String(c.created_at) }))
         .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     },
 

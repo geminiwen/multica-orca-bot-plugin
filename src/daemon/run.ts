@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { MulticaError, type ClaimedTask, type Issue, type Multica } from '../multica/client.ts'
 import type { ChatState, Workers, OrcaBots } from '../orca/bots.ts'
 import { OrcaError } from '../orca/socket.ts'
-import { askForResult, describeCreator, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT, wakeUp, type ChildResult, type IssueText } from './brief.ts'
+import { askForResult, describePerson, followUp, forIssue, fullBrief, heading, readResult, STOP_TEXT, wakeUp, type ChildResult, type IssueText } from './brief.ts'
 import type { Outcome, RunRecord, WorkspaceStore } from './store.ts'
 import { pause, type Timing } from './timing.ts'
+
+type FindName = (type: string, id: string) => Promise<string>
 
 export interface RunContext {
   orca: OrcaBots
@@ -254,31 +256,47 @@ export class Run {
   }
 
   private async brief(token: string, task: ClaimedTask): Promise<string> {
-    const own = await this.issueText(token, this.record.issueId)
+    const findName = this.nameFinder(token, task)
+    const own = await this.issueText(token, this.record.issueId, findName)
     const { parent_issue: above } = task
     const parent = above?.id
-      ? await this.extra(() => this.issueText(token, above.id), {
+      ? await this.extra(() => this.issueText(token, above.id, findName), {
           issue: { identifier: above.identifier ?? '', title: above.title ?? '', description: null, creator: { type: '', id: '' }, requesterId: null },
           comments: []
         })
       : null
-    return fullBrief({ task, ...own, creator: await this.creator(token, task, own.issue), parent, children: await this.children(token, task), nonce: this.record.nonce })
+    return fullBrief({ task, ...own, creator: await this.creator(own.issue, findName), parent, children: await this.children(token, task), nonce: this.record.nonce })
   }
 
-  private async creator(token: string, task: ClaimedTask, { creator, requesterId }: Issue): Promise<string> {
+  /** 按编号查名字，每个人只查一次；查不到就是空的。 */
+  private nameFinder(token: string, task: ClaimedTask): FindName {
     const { multica } = this.ctx
-    const byAgent = creator.type === 'agent'
-    const members = !byAgent || requesterId ? await this.extra(() => this.retry(() => multica.memberNames(token, task.workspace_id), 5), new Map<string, string>()) : null
-    const name = byAgent
-      ? await this.extra(() => this.retry(() => multica.agentName(token, task.workspace_id, creator.id), 5), '')
-      : members?.get(creator.id)
-    return describeCreator(creator.type, name ?? '', (byAgent && requesterId && members?.get(requesterId)) || '')
+    const found = new Map<string, Promise<string>>()
+    let members: Promise<Map<string, string>> | null = null
+    const look = async (type: string, id: string): Promise<string> => {
+      if (type === 'agent') return this.extra(() => this.retry(() => multica.agentName(token, task.workspace_id, id), 5), '')
+      if (type !== 'member') return ''
+      members ??= this.extra(() => this.retry(() => multica.memberNames(token, task.workspace_id), 5), new Map<string, string>())
+      return (await members).get(id) ?? ''
+    }
+    return (type, id) => {
+      const key = `${type}:${id}`
+      if (!found.has(key)) found.set(key, look(type, id))
+      return found.get(key)!
+    }
   }
 
-  private async issueText(token: string, issueId: string): Promise<IssueText> {
+  private async creator({ creator, requesterId }: Issue, findName: FindName): Promise<string> {
+    const text = describePerson(creator.type, await findName(creator.type, creator.id))
+    const requester = creator.type === 'agent' && requesterId ? await findName('member', requesterId) : ''
+    return requester ? `${text}，替 ${requester} 创建` : text
+  }
+
+  private async issueText(token: string, issueId: string, findName: FindName): Promise<IssueText> {
     const issue = await this.retry(() => this.ctx.multica.issue(token, issueId), 5)
     const comments = await this.retry(() => this.ctx.multica.comments(token, issueId, 20), 5)
-    return { issue, comments }
+    const signed = comments.map(async (c) => ({ ...c, author: describePerson(c.author_type, await findName(c.author_type, c.author_id)) }))
+    return { issue, comments: await Promise.all(signed) }
   }
 
   /** 被叫醒时才需要：子 issue 的状态，和 agent 最后写的回答。 */
@@ -294,7 +312,7 @@ export class Run {
     return results
   }
 
-  /** 父子 issue 和创建人只是补充信息，读不到（例如没有权限）不影响任务。 */
+  /** 父子 issue 和人名只是补充信息，读不到（例如没有权限）不影响任务。 */
   private async extra<T>(job: () => Promise<T>, fallback: T): Promise<T> {
     try {
       return await job()

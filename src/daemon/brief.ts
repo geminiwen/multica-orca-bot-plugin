@@ -33,15 +33,20 @@ ${failedMark(nonce)}
 const who = (type: string): string => (type === 'agent' ? 'agent' : type === 'member' ? '成员' : type)
 
 /** 名字读不到时至少说明是成员还是 agent。 */
-export function describeCreator(type: string, name: string, onBehalfOf: string): string {
+export function describePerson(type: string, name: string): string {
   const kind = who(type) || '不清楚'
-  return `${name ? `${name}（${kind}）` : kind}${onBehalfOf ? `，替 ${onBehalfOf} 创建` : ''}`
+  return name ? `${name}（${kind}）` : kind
+}
+
+export interface SignedComment extends Comment {
+  /** 谁写的，例如「小王（成员）」。 */
+  author: string
 }
 
 /** 一个 issue 和它的评论。 */
 export interface IssueText {
   issue: Issue
-  comments: Comment[]
+  comments: SignedComment[]
 }
 
 export interface ChildResult extends ChildIssue {
@@ -54,8 +59,8 @@ const describeIssue = (issue: Issue): string => {
   return description ? cut(description, MAX_DESCRIPTION, '\n（后面太长，省略了）') : '（没有写说明）'
 }
 
-const listComments = (comments: Comment[]): string =>
-  comments.map((c) => `【${who(c.author_type)}，${c.created_at}】\n${cut(c.content, MAX_COMMENT, '\n（后面太长，省略了）')}`).join('\n\n')
+const listComments = (comments: SignedComment[]): string =>
+  comments.map((c) => `【${c.author}，${c.created_at}】\n${cut(c.content, MAX_COMMENT, '\n（后面太长，省略了）')}`).join('\n\n')
 
 /** 子 issue 的背景。 */
 function parentSection({ issue, comments }: IssueText): string {
